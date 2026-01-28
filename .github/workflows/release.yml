@@ -1,0 +1,158 @@
+# ════════════════════════════════════════════════════════════════════════════════
+# INDIRA DICOM VIEWER - Release Pipeline
+# Crea releases con builds firmados para macOS y Windows
+# Trigger: Push de tag con formato v*.*.*
+# ════════════════════════════════════════════════════════════════════════════════
+
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # ══════════════════════════════════════════════════════════════════════════════
+  # CREATE RELEASE: Crear draft de release en GitHub
+  # ══════════════════════════════════════════════════════════════════════════════
+  create-release:
+    name: Create Release
+    runs-on: ubuntu-latest
+    outputs:
+      release_id: ${{ steps.create_release.outputs.id }}
+      release_upload_url: ${{ steps.create_release.outputs.upload_url }}
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      
+      - name: Get version from tag
+        id: get_version
+        run: echo "VERSION=${GITHUB_REF#refs/tags/v}" >> $GITHUB_OUTPUT
+      
+      - name: Create Release
+        id: create_release
+        uses: softprops/action-gh-release@v1
+        with:
+          name: Indira DICOM Viewer v${{ steps.get_version.outputs.VERSION }}
+          draft: true
+          prerelease: ${{ contains(github.ref, 'alpha') || contains(github.ref, 'beta') || contains(github.ref, 'rc') }}
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # ══════════════════════════════════════════════════════════════════════════════
+  # BUILD & PUBLISH: Compilar y subir artifacts por plataforma
+  # ══════════════════════════════════════════════════════════════════════════════
+  build-and-publish:
+    name: Build & Publish (${{ matrix.config.name }})
+    needs: create-release
+    
+    strategy:
+      fail-fast: false
+      matrix:
+        config:
+          # macOS Apple Silicon
+          - name: macOS (Apple Silicon)
+            os: macos-latest
+            target: aarch64-apple-darwin
+            bundle: dmg
+            
+          # macOS Intel
+          - name: macOS (Intel)
+            os: macos-13
+            target: x86_64-apple-darwin
+            bundle: dmg
+            
+          # Windows
+          - name: Windows
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            bundle: msi
+    
+    runs-on: ${{ matrix.config.os }}
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+      
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.config.target }}
+      
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: release-${{ matrix.config.target }}
+      
+      - name: Install frontend dependencies
+        run: npm ci
+      
+      # ════════════════════════════════════════════════════════════════════════
+      # macOS: Code signing con certificado de desarrollador
+      # ════════════════════════════════════════════════════════════════════════
+      - name: Import macOS signing certificate
+        if: runner.os == 'macOS'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+        run: |
+          echo $APPLE_CERTIFICATE | base64 --decode > certificate.p12
+          security create-keychain -p "$KEYCHAIN_PASSWORD" build.keychain
+          security default-keychain -s build.keychain
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" build.keychain
+          security import certificate.p12 -k build.keychain -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" build.keychain
+          rm certificate.p12
+        continue-on-error: true
+      
+      # ════════════════════════════════════════════════════════════════════════
+      # BUILD CON TAURI
+      # ════════════════════════════════════════════════════════════════════════
+      - name: Build Tauri app
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # macOS signing
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          # Windows signing (opcional)
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          releaseId: ${{ needs.create-release.outputs.release_id }}
+          tagName: ${{ github.ref_name }}
+          releaseName: 'Indira DICOM Viewer ${{ github.ref_name }}'
+          releaseBody: 'See the assets for downloadable installers.'
+          releaseDraft: true
+          prerelease: false
+
+  # ══════════════════════════════════════════════════════════════════════════════
+  # PUBLISH RELEASE: Publicar release después de todos los builds
+  # ══════════════════════════════════════════════════════════════════════════════
+  publish-release:
+    name: Publish Release
+    needs: [create-release, build-and-publish]
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Publish release
+        uses: eregon/publish-release@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          release_id: ${{ needs.create-release.outputs.release_id }}

@@ -1,0 +1,127 @@
+[package]
+name = "indira-backend"
+version = "0.1.0"
+description = "DICOM Viewer Desktop Application - Zero-latency medical imaging"
+authors = ["LAIT Technology <dev@lait.co>"]
+license = "Proprietary"
+edition = "2021"
+rust-version = "1.75"
+
+[lib]
+name = "indira_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.0", features = [] }
+
+[dependencies]
+# ══════════════════════════════════════════════════════════════════════════════
+# TAURI FRAMEWORK
+# ══════════════════════════════════════════════════════════════════════════════
+tauri = { version = "2.0", features = [] }
+tauri-plugin-shell = "2.0"
+tauri-plugin-dialog = "2.0"
+
+# ══════════════════════════════════════════════════════════════════════════════
+# SERIALIZACIÓN
+# ══════════════════════════════════════════════════════════════════════════════
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+# ══════════════════════════════════════════════════════════════════════════════
+# ASYNC RUNTIME
+# ══════════════════════════════════════════════════════════════════════════════
+tokio = { version = "1.35", features = ["full"] }
+
+# ══════════════════════════════════════════════════════════════════════════════
+# HTTP SERVER LOCAL (para servir imágenes a Cornerstone)
+# ══════════════════════════════════════════════════════════════════════════════
+axum = "0.7"
+tower = "0.4"
+tower-http = { version = "0.5", features = ["cors", "fs", "trace"] }
+
+# ══════════════════════════════════════════════════════════════════════════════
+# HTTP CLIENT (para DICOMweb/WADO)
+# ══════════════════════════════════════════════════════════════════════════════
+reqwest = { version = "0.11", features = ["json", "stream", "rustls-tls"] }
+
+# ══════════════════════════════════════════════════════════════════════════════
+# DICOM
+# ══════════════════════════════════════════════════════════════════════════════
+dicom = "0.8"
+dicom-pixeldata = { version = "0.8", features = ["image", "ndarray"] }
+
+# ══════════════════════════════════════════════════════════════════════════════
+# BASE DE DATOS
+# ══════════════════════════════════════════════════════════════════════════════
+rusqlite = { version = "0.30", features = ["bundled"] }
+
+# ══════════════════════════════════════════════════════════════════════════════
+# LOGGING Y TELEMETRÍA
+# ══════════════════════════════════════════════════════════════════════════════
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# ══════════════════════════════════════════════════════════════════════════════
+# MANEJO DE ERRORES
+# ══════════════════════════════════════════════════════════════════════════════
+thiserror = "1.0"
+anyhow = "1.0"
+
+# ══════════════════════════════════════════════════════════════════════════════
+# CONCURRENCIA Y CACHÉ
+# ══════════════════════════════════════════════════════════════════════════════
+dashmap = "5.5"
+parking_lot = "0.12"
+lru = "0.12"
+
+# ══════════════════════════════════════════════════════════════════════════════
+# MEMORY MAPPED FILES (para L3 cache)
+# ══════════════════════════════════════════════════════════════════════════════
+memmap2 = "0.9"
+
+# ══════════════════════════════════════════════════════════════════════════════
+# IMAGE ENCODING
+# ══════════════════════════════════════════════════════════════════════════════
+png = "0.17"
+
+# ══════════════════════════════════════════════════════════════════════════════
+# UTILIDADES
+# ══════════════════════════════════════════════════════════════════════════════
+uuid = { version = "1.6", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+rayon = "1.8"
+bytes = "1.5"
+dirs = "5.0"
+tokio-util = "0.7"
+
+[dev-dependencies]
+# Testing
+mockall = "0.12"
+tempfile = "3.9"
+criterion = { version = "0.5", features = ["html_reports"] }
+tokio-test = "0.4"
+
+# Benchmarks will be enabled once bench files are created
+# [[bench]]
+# name = "cache_benchmark"
+# harness = false
+
+# [[bench]]
+# name = "decode_benchmark"
+# harness = false
+
+[profile.dev]
+opt-level = 0
+debug = true
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[profile.bench]
+inherits = "release"
+debug = true

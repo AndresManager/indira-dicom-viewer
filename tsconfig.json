@@ -1,0 +1,69 @@
+{
+  "compilerOptions": {
+    // ══════════════════════════════════════════════════════════════════════════
+    // TARGET Y MODULE
+    // ══════════════════════════════════════════════════════════════════════════
+    "target": "ES2021",
+    "lib": ["ES2021", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    
+    // ══════════════════════════════════════════════════════════════════════════
+    // STRICT MODE - Todas las verificaciones habilitadas
+    // ══════════════════════════════════════════════════════════════════════════
+    "strict": true,
+    "noImplicitAny": true,
+    "strictNullChecks": true,
+    "strictFunctionTypes": true,
+    "strictBindCallApply": true,
+    "strictPropertyInitialization": true,
+    "noImplicitThis": true,
+    "alwaysStrict": true,
+    
+    // ══════════════════════════════════════════════════════════════════════════
+    // VERIFICACIONES ADICIONALES
+    // ══════════════════════════════════════════════════════════════════════════
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noImplicitReturns": true,
+    "noFallthroughCasesInSwitch": true,
+    "noUncheckedIndexedAccess": true,
+    "forceConsistentCasingInFileNames": true,
+    
+    // ══════════════════════════════════════════════════════════════════════════
+    // JSX Y REACT
+    // ══════════════════════════════════════════════════════════════════════════
+    "jsx": "react-jsx",
+    
+    // ══════════════════════════════════════════════════════════════════════════
+    // INTEROP
+    // ══════════════════════════════════════════════════════════════════════════
+    "esModuleInterop": true,
+    "allowSyntheticDefaultImports": true,
+    "isolatedModules": true,
+    "resolveJsonModule": true,
+    
+    // ══════════════════════════════════════════════════════════════════════════
+    // PATHS ALIASES (sincronizar con vite.config.ts)
+    // ══════════════════════════════════════════════════════════════════════════
+    "baseUrl": ".",
+    "paths": {
+      "@/*": ["./src/*"],
+      "@components/*": ["./src/components/*"],
+      "@hooks/*": ["./src/hooks/*"],
+      "@stores/*": ["./src/stores/*"],
+      "@services/*": ["./src/services/*"],
+      "@types/*": ["./src/types/*"],
+      "@utils/*": ["./src/utils/*"]
+    },
+    
+    // ══════════════════════════════════════════════════════════════════════════
+    // OUTPUT
+    // ══════════════════════════════════════════════════════════════════════════
+    "skipLibCheck": true,
+    "noEmit": true
+  },
+  "include": ["src"],
+  "exclude": ["node_modules", "dist", "src-tauri"],
+  "references": [{ "path": "./tsconfig.node.json" }]
+}
