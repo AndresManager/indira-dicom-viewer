@@ -1,8 +1,10 @@
 import React from 'react';
 import TagViewer from './TagViewer';
+import AnnotationOverlay from './AnnotationOverlay';
+import { useI18n } from '../i18n';
 import type {
   Study, Series, Instance, ViewportLayout,
-  CompanionViewportState, OpenMode,
+  CompanionViewportState, OpenMode, Annotation, AnnotationTool, Point,
 } from '../types';
 import { EMPTY_COMPANION } from '../types';
 
@@ -50,6 +52,17 @@ interface ViewportGridProps {
 
   // Refs
   viewportRef: React.RefObject<HTMLDivElement>;
+  imageContainerRef: React.RefObject<HTMLDivElement>;
+
+  // Annotations
+  annotations: Annotation[];
+  activeAnnotationId: string | null;
+  currentPoints: Point[];
+  isDrawing: boolean;
+  activeAnnotationTool: AnnotationTool | null;
+  eraserTrail: Point[];
+  isErasing: boolean;
+  onAnnotationClick: (id: string) => void;
 
   // Handlers
   onOpen: (mode: OpenMode) => void;
@@ -105,6 +118,15 @@ export default function ViewportGrid({
   companionDragOver,
   viewportDragOver,
   viewportRef,
+  imageContainerRef,
+  annotations,
+  activeAnnotationId,
+  currentPoints,
+  isDrawing,
+  activeAnnotationTool,
+  eraserTrail,
+  isErasing,
+  onAnnotationClick,
   onOpen,
   onMouseDown,
   onViewportDragOver,
@@ -126,6 +148,7 @@ export default function ViewportGrid({
   onSetPlaying,
   onCloseTags,
 }: ViewportGridProps) {
+  const { t } = useI18n();
   const dragPayloadRef = React.useRef<boolean>(false);
   const playingRef = React.useRef(playing);
   playingRef.current = playing;
@@ -176,12 +199,12 @@ export default function ViewportGrid({
                   <div className="w-20 h-20 rounded-full bg-gradient-to-b from-primary/20 to-transparent flex items-center justify-center mb-6 border border-primary/20 group-hover:scale-110 transition-transform duration-500">
                     <span className="material-symbols-outlined text-4xl text-primary font-light">add_circle</span>
                   </div>
-                  <h2 className="text-2xl font-light text-white tracking-wide mb-2">No Study Selected</h2>
+                  <h2 className="text-2xl font-light text-white tracking-wide mb-2">{t.noStudySelected}</h2>
                   <p className="text-slate-500 font-light text-sm text-center px-12 leading-relaxed">
-                    Drag and drop DICOM files here or <span className="text-primary cursor-pointer hover:underline">browse files</span>
+                    {t.dragAndDropHere} <span className="text-primary cursor-pointer hover:underline">{t.browseFiles}</span>
                     <br />
                     <span className="text-[10px] font-mono uppercase tracking-widest opacity-40 mt-4 block">
-                      Supported: .dcm, .dicom, .zip
+                      {t.supported}: .dcm, .dicom, .zip
                     </span>
                   </p>
                 </div>
@@ -191,34 +214,55 @@ export default function ViewportGrid({
               </div>
             ) : !currentImageUrl ? (
               <div className="text-slate-500">
-                <p className="font-light">No images in this series</p>
+                <p className="font-light">{t.noImagesInSeries}</p>
               </div>
             ) : (
               <>
                 {displayUrl && (
-                  <img
-                    src={displayUrl}
-                    alt={`DICOM ${isMultiFrame ? `frame ${currentFrame + 1}` : `slice ${currentInstance + 1}`}`}
-                    draggable={false}
-                    onDragStart={e => e.preventDefault()}
-                    className="max-w-full max-h-full object-contain"
+                  <div
+                    ref={imageContainerRef}
+                    className="relative inline-block max-w-full max-h-full"
                     style={{
-                      imageRendering: 'pixelated',
                       transform: `translate(${panX}px, ${panY}px) scale(${zoomLevel})`,
                       transformOrigin: 'center center',
                       willChange: 'transform',
                     }}
-                  />
+                  >
+                    <img
+                      src={displayUrl}
+                      alt={`DICOM ${isMultiFrame ? `frame ${currentFrame + 1}` : `slice ${currentInstance + 1}`}`}
+                      draggable={false}
+                      onDragStart={e => e.preventDefault()}
+                      className="block max-w-full max-h-full object-contain"
+                      style={{ imageRendering: 'pixelated' }}
+                    />
+                    {/* Annotation SVG Overlay */}
+                    {currentInstanceData && (
+                      <AnnotationOverlay
+                        annotations={annotations}
+                        activeAnnotationId={activeAnnotationId}
+                        currentPoints={currentPoints}
+                        isDrawing={isDrawing}
+                        activeTool={activeAnnotationTool}
+                        zoomLevel={zoomLevel}
+                        imageWidth={currentInstanceData.columns}
+                        imageHeight={currentInstanceData.rows}
+                        eraserTrail={eraserTrail}
+                        isErasing={isErasing}
+                        onAnnotationClick={onAnnotationClick}
+                      />
+                    )}
+                  </div>
                 )}
 
                 {/* Viewport overlays */}
                 <div className="absolute top-2 left-2 text-white text-[10px] font-mono bg-black/40 px-2 py-1 rounded-lg pointer-events-none">
                   {currentInstanceData?.columns} x {currentInstanceData?.rows}
-                  {isMultiFrame && ` \u00b7 ${totalFrames} frames`}
+                  {isMultiFrame && ` \u00b7 ${totalFrames} ${t.frames}`}
                 </div>
                 <div className="absolute top-2 right-2 text-white text-[10px] font-mono bg-black/40 px-2 py-1 rounded-lg pointer-events-none">
                   {isMultiFrame
-                    ? `Frame ${currentFrame + 1}/${totalFrames}`
+                    ? `${t.frame} ${currentFrame + 1}/${totalFrames}`
                     : `${currentInstance + 1} / ${instances.length}`}
                 </div>
                 <div className="absolute bottom-2 left-2 text-white text-[10px] font-mono bg-black/40 px-2 py-1 rounded-lg pointer-events-none">
@@ -251,7 +295,7 @@ export default function ViewportGrid({
 
               const sublabel = companion.sopInstanceUid
                 ? companion.sublabel
-                : fallbackSeries ? `${fallbackSeries.instanceCount} images` : '';
+                : fallbackSeries ? `${fallbackSeries.instanceCount} ${t.images}` : '';
 
               return (
                 <div
@@ -285,7 +329,7 @@ export default function ViewportGrid({
                         <button
                           onClick={(e) => onCompanionClear(idx, e)}
                           className="absolute top-1 right-1 w-5 h-5 flex items-center justify-center rounded bg-black/60 text-white/40 hover:text-white hover:bg-red-500/60 transition-all opacity-0 group-hover/companion:opacity-100"
-                          title="Clear viewport"
+                          title={t.clearViewport}
                         >
                           <span className="material-symbols-outlined text-[14px]">close</span>
                         </button>
@@ -294,7 +338,7 @@ export default function ViewportGrid({
                   ) : (
                     <div className="text-white/20 text-xs text-center font-light">
                       <span className="material-symbols-outlined text-2xl mb-2 block opacity-30">add_to_photos</span>
-                      <p>Drop study here</p>
+                      <p>{t.dropStudyHere}</p>
                     </div>
                   )}
                 </div>
@@ -310,7 +354,7 @@ export default function ViewportGrid({
             <button
               onClick={onToggleDirection}
               className="w-8 h-8 flex items-center justify-center rounded-lg bg-white/5 hover:bg-white/10 transition-colors"
-              title={playDirection === 1 ? 'Forward' : 'Reverse'}
+              title={playDirection === 1 ? t.forward : t.reverse}
             >
               <svg width="14" height="14" viewBox="0 0 14 14" fill="currentColor" className="text-white/60">
                 {playDirection === 1
@@ -325,7 +369,7 @@ export default function ViewportGrid({
               className={`w-8 h-8 flex items-center justify-center rounded-lg transition-colors ${
                 playing ? 'bg-red-500/20 text-red-400 hover:bg-red-500/30' : 'bg-primary/20 text-primary hover:bg-primary/30'
               }`}
-              title={playing ? 'Pause' : 'Play'}
+              title={playing ? t.pause : t.play}
             >
               {playing ? (
                 <svg width="14" height="14" viewBox="0 0 14 14" fill="currentColor">
@@ -344,7 +388,7 @@ export default function ViewportGrid({
               <button
                 onClick={() => onSetTargetFps(prev => Math.max(0, prev - 5))}
                 className="w-6 h-8 flex items-center justify-center rounded-lg bg-white/5 hover:bg-white/10 text-xs font-bold text-white/60"
-                title="Decrease FPS"
+                title={t.decreaseFps}
               >-</button>
               <input
                 type="number"
@@ -356,14 +400,14 @@ export default function ViewportGrid({
                   onSetTargetFps(isNaN(v) ? 0 : Math.max(0, Math.min(120, v)));
                 }}
                 className="w-12 h-8 bg-white/5 text-white text-xs text-center rounded-lg border border-white/10 font-mono [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none focus:border-primary/50 focus:outline-none"
-                title="Target FPS (0 = Max)"
+                title={t.targetFps}
               />
               <button
                 onClick={() => onSetTargetFps(prev => Math.min(120, prev + 5))}
                 className="w-6 h-8 flex items-center justify-center rounded-lg bg-white/5 hover:bg-white/10 text-xs font-bold text-white/60"
-                title="Increase FPS"
+                title={t.increaseFps}
               >+</button>
-              <span className="text-[10px] font-mono text-white/30 ml-1">{targetFps > 0 ? 'fps' : 'Max'}</span>
+              <span className="text-[10px] font-mono text-white/30 ml-1">{targetFps > 0 ? 'fps' : t.max}</span>
             </div>
 
             <span className="text-[10px] font-mono text-white/30 w-6">1</span>
@@ -402,7 +446,7 @@ export default function ViewportGrid({
       {selectedStudy && series.length > 0 && (
         <aside className="w-48 border-l border-white/5 overflow-y-auto bg-matte-charcoal/30">
           <div className="p-3 border-b border-white/5">
-            <h3 className="text-[10px] font-mono uppercase text-white/40 tracking-widest">Series</h3>
+            <h3 className="text-[10px] font-mono uppercase text-white/40 tracking-widest">{t.series}</h3>
           </div>
           <div className="p-2 space-y-2">
             {series.map(ser => (
@@ -432,9 +476,9 @@ export default function ViewportGrid({
                   )}
                 </div>
                 <p className="text-[10px] text-white truncate">
-                  {ser.seriesDescription || `Series ${ser.seriesNumber || '?'}`}
+                  {ser.seriesDescription || `${t.series} ${ser.seriesNumber || '?'}`}
                 </p>
-                <p className="text-[9px] text-white/30">{ser.instanceCount} images</p>
+                <p className="text-[9px] text-white/30">{ser.instanceCount} {t.images}</p>
               </button>
             ))}
           </div>

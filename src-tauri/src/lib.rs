@@ -10,6 +10,7 @@ pub mod db;
 pub mod dicom;
 pub mod error;
 pub mod http_server;
+pub mod mpr;
 pub mod prefetch;
 pub mod state;
 
@@ -53,6 +54,7 @@ pub fn run() {
             commands::update_prefetch_window,
             commands::get_dicom_tags,
             commands::export_image_png,
+            commands::prefetch_series,
         ])
         .setup(|app| {
             tracing::info!("Application setup starting...");

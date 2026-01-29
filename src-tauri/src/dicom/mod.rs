@@ -1,9 +1,16 @@
 //! DICOM Processing Module
 //!
 //! Handles parsing and decoding of DICOM files using dicom-rs.
+//! Uses rayon for parallel processing of large studies.
 
 use dicom::object::DefaultDicomObject;
+use rayon::prelude::*;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// Progress callback type for directory scanning
+/// Called with (current_count, total_count)
+pub type ScanProgressFn = Box<dyn Fn(usize, usize) + Send + Sync>;
 
 /// Parsed DICOM metadata
 #[derive(Debug, Clone)]
@@ -34,6 +41,16 @@ pub struct DicomMetadata {
     pub number_of_frames: u32,
     /// Path to the source DICOM file
     pub file_path: PathBuf,
+
+    // MPR-related fields
+    /// Image Position Patient (0020,0032) - [x, y, z] in mm
+    pub image_position: Option<[f64; 3]>,
+    /// Image Orientation Patient (0020,0037) - [row_x, row_y, row_z, col_x, col_y, col_z]
+    pub image_orientation: Option<[f64; 6]>,
+    /// Slice Thickness (0018,0050) in mm
+    pub slice_thickness: Option<f64>,
+    /// Slice Location (0020,1041) in mm
+    pub slice_location: Option<f64>,
 }
 
 /// Result of pixel data extraction
@@ -131,6 +148,40 @@ fn extract_metadata(obj: &DefaultDicomObject, file_path: PathBuf) -> Result<Dico
         .and_then(|s| s.trim().parse::<u32>().ok())
         .unwrap_or(1);
 
+    // MPR-related tags
+    // Slice Location (0020,1041)
+    let slice_location = get_f64(tags::SLICE_LOCATION);
+
+    // Slice Thickness (0018,0050)
+    let slice_thickness = get_f64(tags::SLICE_THICKNESS);
+
+    // Image Position Patient (0020,0032) - format: "x\\y\\z"
+    let image_position = get_string(tags::IMAGE_POSITION_PATIENT).and_then(|s| {
+        let parts: Vec<&str> = s.split('\\').collect();
+        if parts.len() >= 3 {
+            let x = parts[0].trim().parse::<f64>().ok()?;
+            let y = parts[1].trim().parse::<f64>().ok()?;
+            let z = parts[2].trim().parse::<f64>().ok()?;
+            Some([x, y, z])
+        } else {
+            None
+        }
+    });
+
+    // Image Orientation Patient (0020,0037) - format: "row_x\\row_y\\row_z\\col_x\\col_y\\col_z"
+    let image_orientation = get_string(tags::IMAGE_ORIENTATION_PATIENT).and_then(|s| {
+        let parts: Vec<&str> = s.split('\\').collect();
+        if parts.len() >= 6 {
+            let values: Option<Vec<f64>> = parts[0..6]
+                .iter()
+                .map(|p| p.trim().parse::<f64>().ok())
+                .collect();
+            values.map(|v| [v[0], v[1], v[2], v[3], v[4], v[5]])
+        } else {
+            None
+        }
+    });
+
     Ok(DicomMetadata {
         sop_instance_uid,
         sop_class_uid,
@@ -157,6 +208,11 @@ fn extract_metadata(obj: &DefaultDicomObject, file_path: PathBuf) -> Result<Dico
         transfer_syntax,
         number_of_frames,
         file_path,
+        // MPR fields
+        image_position,
+        image_orientation,
+        slice_thickness,
+        slice_location,
     })
 }
 
@@ -259,48 +315,117 @@ pub fn extract_frame(pixel_result: &PixelDataResult, frame: u32) -> &[u8] {
     }
 }
 
-/// Scan a directory for DICOM files
+/// Scan a directory for DICOM files (parallel version using rayon)
 pub fn scan_directory(dir: &Path) -> Result<Vec<DicomMetadata>, String> {
-    let mut results = Vec::new();
+    scan_directory_with_progress(dir, None)
+}
 
+/// Scan a directory for DICOM files with optional progress callback
+/// Uses rayon for parallel parsing - significantly faster for large studies
+pub fn scan_directory_with_progress(
+    dir: &Path,
+    progress_fn: Option<ScanProgressFn>,
+) -> Result<Vec<DicomMetadata>, String> {
     if !dir.is_dir() {
         return Err(format!("Not a directory: {}", dir.display()));
     }
 
-    fn scan_recursive(dir: &Path, results: &mut Vec<DicomMetadata>) {
-        if let Ok(entries) = std::fs::read_dir(dir) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    scan_recursive(&path, results);
-                } else if path.is_file() {
-                    if let Ok(metadata) = parse_file(&path) {
-                        results.push(metadata);
-                    }
+    // Phase 1: Collect all file paths (fast, sequential)
+    let mut file_paths = Vec::new();
+    collect_files_recursive(dir, &mut file_paths);
+    let total_files = file_paths.len();
+
+    if total_files == 0 {
+        tracing::info!("No files found in directory");
+        return Ok(Vec::new());
+    }
+
+    tracing::info!(total_files = total_files, "Collected files for parallel scanning");
+
+    // Phase 2: Parse files in parallel using rayon
+    let processed = AtomicUsize::new(0);
+
+    let results: Vec<DicomMetadata> = file_paths
+        .par_iter()
+        .filter_map(|path| {
+            let result = parse_file(path).ok();
+
+            // Update progress
+            let current = processed.fetch_add(1, Ordering::Relaxed) + 1;
+            if let Some(ref callback) = progress_fn {
+                callback(current, total_files);
+            }
+
+            // Log progress every 10 files for large studies
+            if current % 10 == 0 || current == total_files {
+                tracing::debug!(current = current, total = total_files, "Scanning progress");
+            }
+
+            result
+        })
+        .collect();
+
+    tracing::info!(count = results.len(), total_files = total_files, "Scanned DICOM files (parallel)");
+    Ok(results)
+}
+
+/// Collect all file paths recursively (fast, no parsing)
+fn collect_files_recursive(dir: &Path, paths: &mut Vec<PathBuf>) {
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                collect_files_recursive(&path, paths);
+            } else if path.is_file() {
+                // Skip hidden files and common non-DICOM files
+                let filename = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                if !filename.starts_with('.') && !filename.ends_with(".txt") && !filename.ends_with(".xml") {
+                    paths.push(path);
                 }
             }
         }
     }
-
-    scan_recursive(dir, &mut results);
-    tracing::info!(count = results.len(), "Scanned DICOM files");
-    Ok(results)
 }
 
-/// Parse individual DICOM files (not a directory scan)
+/// Parse individual DICOM files (not a directory scan) - uses rayon for parallel parsing
 pub fn parse_files(paths: &[PathBuf]) -> Result<Vec<DicomMetadata>, String> {
-    let mut results = Vec::new();
+    parse_files_with_progress(paths, None)
+}
 
-    for path in paths {
-        if path.is_file() {
-            match parse_file(path) {
-                Ok(metadata) => results.push(metadata),
-                Err(e) => tracing::warn!(path = %path.display(), error = %e, "Skipping file"),
+/// Parse individual DICOM files in parallel with optional progress callback
+pub fn parse_files_with_progress(
+    paths: &[PathBuf],
+    progress_fn: Option<ScanProgressFn>,
+) -> Result<Vec<DicomMetadata>, String> {
+    let total = paths.len();
+    let processed = AtomicUsize::new(0);
+
+    let results: Vec<DicomMetadata> = paths
+        .par_iter()
+        .filter_map(|path| {
+            if !path.is_file() {
+                return None;
             }
-        }
-    }
 
-    tracing::info!(count = results.len(), "Parsed individual DICOM files");
+            let result = match parse_file(path) {
+                Ok(metadata) => Some(metadata),
+                Err(e) => {
+                    tracing::warn!(path = %path.display(), error = %e, "Skipping file");
+                    None
+                }
+            };
+
+            // Update progress
+            let current = processed.fetch_add(1, Ordering::Relaxed) + 1;
+            if let Some(ref callback) = progress_fn {
+                callback(current, total);
+            }
+
+            result
+        })
+        .collect();
+
+    tracing::info!(count = results.len(), total = total, "Parsed individual DICOM files (parallel)");
     Ok(results)
 }
 

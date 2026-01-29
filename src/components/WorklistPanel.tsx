@@ -1,4 +1,5 @@
 import { useState, useMemo } from 'react';
+import { useI18n } from '../i18n';
 
 // ─── Series within a study ───────────────────────────────────────────────────
 interface StudySeries {
@@ -300,6 +301,7 @@ const EMPTY_FILTERS: ColumnFilters = {
 };
 
 export default function WorklistPanel({ onStudyOpen, onClose }: WorklistPanelProps) {
+  const { t } = useI18n();
   const [sortField, setSortField] = useState<SortField>('date');
   const [sortDir, setSortDir] = useState<SortDir>('desc');
   const [currentPage, setCurrentPage] = useState(1);
@@ -397,14 +399,14 @@ export default function WorklistPanel({ onStudyOpen, onClose }: WorklistPanelPro
           <button
             onClick={onClose}
             className="p-2 rounded-lg bg-white/5 hover:bg-white/10 transition-colors"
-            title="Back to Viewer"
+            title={t.backToViewer}
           >
             <span className="material-symbols-outlined text-white/60 text-lg">arrow_back</span>
           </button>
           <div>
-            <h2 className="text-lg font-light text-white tracking-wide">Lista de Estudios</h2>
+            <h2 className="text-lg font-light text-white tracking-wide">{t.studyList}</h2>
             <p className="text-[10px] font-mono text-white/30 uppercase tracking-widest mt-0.5">
-              Worklist
+              {t.worklist}
             </p>
           </div>
         </div>
@@ -416,12 +418,12 @@ export default function WorklistPanel({ onStudyOpen, onClose }: WorklistPanelPro
               className="px-3 py-1.5 rounded-lg text-[11px] font-mono bg-red-500/10 text-red-400 border border-red-500/20 hover:bg-red-500/20 transition-all flex items-center space-x-1.5"
             >
               <span className="material-symbols-outlined text-sm">filter_alt_off</span>
-              <span>Limpiar filtros</span>
+              <span>{t.clearFilters}</span>
             </button>
           )}
           <div className="text-right">
             <span className="text-2xl font-light text-primary">{filtered.length}</span>
-            <span className="text-sm text-white/40 ml-2">Studies</span>
+            <span className="text-sm text-white/40 ml-2">{t.studies}</span>
           </div>
         </div>
       </div>
@@ -435,25 +437,25 @@ export default function WorklistPanel({ onStudyOpen, onClose }: WorklistPanelPro
             <tr>
               <th className="w-[40px]"></th>
               <th className="cursor-pointer hover:text-white/60 transition-colors" onClick={() => handleSort('patientName')}>
-                <div className="flex items-center">Nombre paciente<SortIcon field="patientName" /></div>
+                <div className="flex items-center">{t.patientName}<SortIcon field="patientName" /></div>
               </th>
               <th className="cursor-pointer hover:text-white/60 transition-colors w-[140px]" onClick={() => handleSort('patientId')}>
-                <div className="flex items-center">MRN<SortIcon field="patientId" /></div>
+                <div className="flex items-center">{t.mrn}<SortIcon field="patientId" /></div>
               </th>
               <th className="cursor-pointer hover:text-white/60 transition-colors w-[180px]" onClick={() => handleSort('date')}>
-                <div className="flex items-center">Fecha del estudio<SortIcon field="date" /></div>
+                <div className="flex items-center">{t.studyDateColumn}<SortIcon field="date" /></div>
               </th>
               <th className="cursor-pointer hover:text-white/60 transition-colors" onClick={() => handleSort('studyDescription')}>
-                <div className="flex items-center">Descripcion<SortIcon field="studyDescription" /></div>
+                <div className="flex items-center">{t.descriptionColumn}<SortIcon field="studyDescription" /></div>
               </th>
               <th className="cursor-pointer hover:text-white/60 transition-colors w-[120px]" onClick={() => handleSort('modality')}>
-                <div className="flex items-center">Modalidad<SortIcon field="modality" /></div>
+                <div className="flex items-center">{t.modalityColumn}<SortIcon field="modality" /></div>
               </th>
               <th className="cursor-pointer hover:text-white/60 transition-colors w-[150px]" onClick={() => handleSort('accessionNumber')}>
-                <div className="flex items-center">Num. Adhesion<SortIcon field="accessionNumber" /></div>
+                <div className="flex items-center">{t.accessionNumber}<SortIcon field="accessionNumber" /></div>
               </th>
               <th className="cursor-pointer hover:text-white/60 transition-colors w-[100px] text-right" onClick={() => handleSort('instanceCount')}>
-                <div className="flex items-center justify-end">Instancias<SortIcon field="instanceCount" /></div>
+                <div className="flex items-center justify-end">{t.instancesColumn}<SortIcon field="instanceCount" /></div>
               </th>
             </tr>
             {/* Filter row */}
@@ -461,14 +463,14 @@ export default function WorklistPanel({ onStudyOpen, onClose }: WorklistPanelPro
               <th className="!py-2"></th>
               <th className="!py-2">
                 <input
-                  type="text" placeholder="Nombre..." value={filters.patientName}
+                  type="text" placeholder={`${t.patientName}...`} value={filters.patientName}
                   onChange={e => updateFilter('patientName', e.target.value)}
                   className={filterInputCls}
                 />
               </th>
               <th className="!py-2">
                 <input
-                  type="text" placeholder="MRN..." value={filters.patientId}
+                  type="text" placeholder={`${t.mrn}...`} value={filters.patientId}
                   onChange={e => updateFilter('patientId', e.target.value)}
                   className={filterInputCls}
                 />
@@ -479,19 +481,19 @@ export default function WorklistPanel({ onStudyOpen, onClose }: WorklistPanelPro
                     type="date" value={filters.dateStart}
                     onChange={e => updateFilter('dateStart', e.target.value)}
                     className={`${filterInputCls} w-1/2`}
-                    title="Desde"
+                    title={t.from}
                   />
                   <input
                     type="date" value={filters.dateEnd}
                     onChange={e => updateFilter('dateEnd', e.target.value)}
                     className={`${filterInputCls} w-1/2`}
-                    title="Hasta"
+                    title={t.to}
                   />
                 </div>
               </th>
               <th className="!py-2">
                 <input
-                  type="text" placeholder="Descripcion..." value={filters.studyDescription}
+                  type="text" placeholder={`${t.descriptionColumn}...`} value={filters.studyDescription}
                   onChange={e => updateFilter('studyDescription', e.target.value)}
                   className={filterInputCls}
                 />
@@ -502,7 +504,7 @@ export default function WorklistPanel({ onStudyOpen, onClose }: WorklistPanelPro
                   onChange={e => updateFilter('modality', e.target.value)}
                   className={`${filterInputCls} [&>option]:bg-[#0F0F12]`}
                 >
-                  <option value="">Todas</option>
+                  <option value="">{t.all}</option>
                   {allModalities.map(m => (
                     <option key={m} value={m}>{m}</option>
                   ))}
@@ -510,7 +512,7 @@ export default function WorklistPanel({ onStudyOpen, onClose }: WorklistPanelPro
               </th>
               <th className="!py-2">
                 <input
-                  type="text" placeholder="Num..." value={filters.accessionNumber}
+                  type="text" placeholder={`${t.accessionNumber}...`} value={filters.accessionNumber}
                   onChange={e => updateFilter('accessionNumber', e.target.value)}
                   className={filterInputCls}
                 />
@@ -526,8 +528,8 @@ export default function WorklistPanel({ onStudyOpen, onClose }: WorklistPanelPro
                 <td colSpan={8} className="text-center py-16">
                   <div className="flex flex-col items-center space-y-3">
                     <span className="material-symbols-outlined text-4xl text-white/10">search_off</span>
-                    <p className="text-sm text-white/30">No se encontraron estudios</p>
-                    <p className="text-[10px] text-white/20 font-mono">Intenta con otro termino de busqueda</p>
+                    <p className="text-sm text-white/30">{t.noStudiesFound}</p>
+                    <p className="text-[10px] text-white/20 font-mono">{t.tryAnotherSearch}</p>
                   </div>
                 </td>
               </tr>
@@ -552,7 +554,7 @@ export default function WorklistPanel({ onStudyOpen, onClose }: WorklistPanelPro
       {/* ═══ Pagination ═══ */}
       <div className="flex items-center justify-between px-6 py-3 border-t border-white/[0.06] bg-matte-charcoal/40">
         <div className="flex items-center space-x-3">
-          <span className="text-[10px] font-mono text-white/30 uppercase">Filas</span>
+          <span className="text-[10px] font-mono text-white/30 uppercase">{t.rows}</span>
           <select
             value={rowsPerPage}
             onChange={e => { setRowsPerPage(Number(e.target.value)); setCurrentPage(1); }}
@@ -563,7 +565,7 @@ export default function WorklistPanel({ onStudyOpen, onClose }: WorklistPanelPro
             ))}
           </select>
           <span className="text-[10px] font-mono text-white/20">
-            {filtered.length > 0 ? `${(safePage - 1) * rowsPerPage + 1}` : '0'}–{Math.min(safePage * rowsPerPage, filtered.length)} de {filtered.length}
+            {filtered.length > 0 ? `${(safePage - 1) * rowsPerPage + 1}` : '0'}–{Math.min(safePage * rowsPerPage, filtered.length)} {t.of} {filtered.length}
           </span>
         </div>
 
@@ -572,7 +574,7 @@ export default function WorklistPanel({ onStudyOpen, onClose }: WorklistPanelPro
             disabled={safePage <= 1}
             onClick={() => setCurrentPage(1)}
             className="p-1.5 rounded-lg bg-white/5 text-white/40 hover:text-white hover:bg-white/10 transition-colors disabled:opacity-20 disabled:cursor-not-allowed"
-            title="Primera pagina"
+            title={t.firstPage}
           >
             <span className="material-symbols-outlined text-base">first_page</span>
           </button>
@@ -581,15 +583,15 @@ export default function WorklistPanel({ onStudyOpen, onClose }: WorklistPanelPro
             onClick={() => setCurrentPage(p => p - 1)}
             className="px-4 py-1.5 rounded-lg bg-white/5 text-xs font-mono text-white/60 hover:text-white hover:bg-white/10 transition-colors disabled:opacity-20 disabled:cursor-not-allowed"
           >
-            Anterior
+            {t.previous}
           </button>
 
           <div className="flex items-center space-x-1 px-2">
-            <span className="text-[10px] font-mono text-white/30">Pag</span>
+            <span className="text-[10px] font-mono text-white/30">{t.page}</span>
             <span className="text-xs font-mono text-white bg-white/5 px-2.5 py-1 rounded-lg min-w-[32px] text-center">
               {safePage}
             </span>
-            <span className="text-[10px] font-mono text-white/30">de {totalPages}</span>
+            <span className="text-[10px] font-mono text-white/30">{t.of} {totalPages}</span>
           </div>
 
           <button
@@ -597,13 +599,13 @@ export default function WorklistPanel({ onStudyOpen, onClose }: WorklistPanelPro
             onClick={() => setCurrentPage(p => p + 1)}
             className="px-4 py-1.5 rounded-lg bg-primary/20 text-xs font-mono text-primary hover:bg-primary/30 transition-colors disabled:opacity-20 disabled:cursor-not-allowed"
           >
-            Siguiente
+            {t.next}
           </button>
           <button
             disabled={safePage >= totalPages}
             onClick={() => setCurrentPage(totalPages)}
             className="p-1.5 rounded-lg bg-white/5 text-white/40 hover:text-white hover:bg-white/10 transition-colors disabled:opacity-20 disabled:cursor-not-allowed"
-            title="Ultima pagina"
+            title={t.lastPage}
           >
             <span className="material-symbols-outlined text-base">last_page</span>
           </button>
@@ -623,6 +625,7 @@ interface StudyRowProps {
 }
 
 function StudyRow({ study, isExpanded, onToggle, onOpen }: StudyRowProps) {
+  const { t } = useI18n();
   return (
     <>
       {/* Main row */}
@@ -676,21 +679,21 @@ function StudyRow({ study, isExpanded, onToggle, onOpen }: StudyRowProps) {
                   className="inline-flex items-center space-x-2 px-4 py-1.5 rounded-full bg-primary/20 text-primary text-xs font-medium border border-primary/30 hover:bg-primary/30 transition-all"
                 >
                   <span className="material-symbols-outlined text-sm">arrow_forward</span>
-                  <span>Basic Viewer</span>
+                  <span>{t.basicViewer}</span>
                 </button>
                 <button
                   className="inline-flex items-center space-x-2 px-4 py-1.5 rounded-full bg-blue-500/15 text-blue-400 text-xs font-medium border border-blue-500/20 hover:bg-blue-500/25 transition-all"
                   onClick={e => e.stopPropagation()}
                 >
                   <span className="material-symbols-outlined text-sm">arrow_forward</span>
-                  <span>Segmentation</span>
+                  <span>{t.segmentation}</span>
                 </button>
                 <button
                   className="inline-flex items-center space-x-2 px-3 py-1.5 rounded-full bg-white/5 text-white/50 text-xs border border-white/10 hover:bg-white/10 transition-all"
                   onClick={e => e.stopPropagation()}
                 >
                   <span className="material-symbols-outlined text-sm">info</span>
-                  <span>3D Volume</span>
+                  <span>{t.volume3d}</span>
                 </button>
                 <button
                   className="inline-flex items-center space-x-2 px-3 py-1.5 rounded-full bg-white/5 text-white/50 text-xs border border-white/10 hover:bg-white/10 transition-all"
@@ -704,7 +707,7 @@ function StudyRow({ study, isExpanded, onToggle, onOpen }: StudyRowProps) {
                   onClick={e => e.stopPropagation()}
                 >
                   <span className="material-symbols-outlined text-sm">info</span>
-                  <span>Microscopy</span>
+                  <span>{t.microscopy}</span>
                 </button>
               </div>
 
@@ -713,10 +716,10 @@ function StudyRow({ study, isExpanded, onToggle, onOpen }: StudyRowProps) {
                 <table className="w-full">
                   <thead>
                     <tr>
-                      <th className="text-left text-[10px] font-mono uppercase text-primary/60 tracking-wider py-2 px-3">Descripcion</th>
-                      <th className="text-left text-[10px] font-mono uppercase text-primary/60 tracking-wider py-2 px-3 w-[100px]">Series</th>
-                      <th className="text-left text-[10px] font-mono uppercase text-primary/60 tracking-wider py-2 px-3 w-[100px]">Modalidad</th>
-                      <th className="text-right text-[10px] font-mono uppercase text-primary/60 tracking-wider py-2 px-3 w-[100px]">Instancias</th>
+                      <th className="text-left text-[10px] font-mono uppercase text-primary/60 tracking-wider py-2 px-3">{t.descriptionColumn}</th>
+                      <th className="text-left text-[10px] font-mono uppercase text-primary/60 tracking-wider py-2 px-3 w-[100px]">{t.seriesColumn}</th>
+                      <th className="text-left text-[10px] font-mono uppercase text-primary/60 tracking-wider py-2 px-3 w-[100px]">{t.modalityColumn}</th>
+                      <th className="text-right text-[10px] font-mono uppercase text-primary/60 tracking-wider py-2 px-3 w-[100px]">{t.instancesColumn}</th>
                     </tr>
                   </thead>
                   <tbody>

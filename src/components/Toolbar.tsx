@@ -1,12 +1,15 @@
 import { useState, useRef, useCallback } from 'react';
-import type { Tool, ViewportLayout, WindowLevelPreset, Instance } from '../types';
+import type { Tool, ViewportLayout, WindowLevelPreset, Instance, AnnotationTool, ViewportTool } from '../types';
 import { toolIcons } from '../types';
+import { useI18n } from '../i18n';
 
 interface ToolbarProps {
   activeTool: Tool;
   viewportLayout: ViewportLayout;
   showWlPresets: boolean;
   showTags: boolean;
+  showMpr: boolean;
+  isMprCapable: boolean;
   activePreset: string | null;
   availablePresets: WindowLevelPreset[];
   currentInstanceData: Instance | undefined;
@@ -19,6 +22,7 @@ interface ToolbarProps {
   onSetViewportLayout: (layout: ViewportLayout) => void;
   onToggleWlPresets: () => void;
   onToggleTags: () => void;
+  onToggleMpr: () => void;
   onResetToolState: () => void;
   onExport: () => void;
   onApplyPreset: (preset: WindowLevelPreset) => void;
@@ -30,6 +34,8 @@ export default function Toolbar({
   viewportLayout,
   showWlPresets,
   showTags,
+  showMpr,
+  isMprCapable,
   activePreset,
   availablePresets,
   currentInstanceData,
@@ -42,11 +48,13 @@ export default function Toolbar({
   onSetViewportLayout,
   onToggleWlPresets,
   onToggleTags,
+  onToggleMpr,
   onResetToolState,
   onExport,
   onApplyPreset,
   onResetWl,
 }: ToolbarProps) {
+  const { t } = useI18n();
   const [isFloating, setIsFloating] = useState(false);
   const [position, setPosition] = useState({ x: 0, y: 0 });
   const dragRef = useRef<{ startX: number; startY: number; startPosX: number; startPosY: number } | null>(null);
@@ -113,30 +121,81 @@ export default function Toolbar({
                 ? 'bg-primary text-white shadow-[0_0_10px_rgba(168,85,247,0.6)]'
                 : 'bg-white/10 text-white/40 hover:bg-white/20 hover:text-white/60'
             }`}
-            title={isFloating ? 'Dock toolbar' : 'Make toolbar draggable'}
+            title={isFloating ? t.dockToolbar : t.makeToolbarDraggable}
           >
             <span className="material-symbols-outlined text-[12px]">
               {isFloating ? 'lock_open' : 'drag_indicator'}
             </span>
           </button>
 
-          {/* Tool buttons */}
+          {/* Viewport Tool buttons */}
           <div className="flex items-center space-x-2 border-r border-white/10 pr-6">
-            {(['scroll', 'zoom', 'pan', 'wl'] as Tool[]).map(tool => (
-              <button
-                key={tool}
-                onClick={() => onSetActiveTool(tool)}
-                onMouseDown={(e) => e.stopPropagation()}
-                className={`p-2 rounded-lg transition-colors ${
-                  activeTool === tool
-                    ? 'text-primary shadow-neon-purple bg-primary/10'
-                    : 'text-white/40 hover:text-white'
-                }`}
-                title={tool === 'wl' ? 'Window/Level' : tool.charAt(0).toUpperCase() + tool.slice(1)}
-              >
-                <span className="material-symbols-outlined">{toolIcons[tool]}</span>
-              </button>
-            ))}
+            {(['scroll', 'zoom', 'pan', 'wl'] as ViewportTool[]).map((tool) => {
+              const tooltips: Record<ViewportTool, string> = {
+                scroll: `${t.scroll} (1)`,
+                zoom: `${t.zoom} (2)`,
+                pan: `${t.pan} (3)`,
+                wl: `${t.windowLevel} (4)`,
+              };
+              return (
+                <button
+                  key={tool}
+                  onClick={() => onSetActiveTool(tool)}
+                  onMouseDown={(e) => e.stopPropagation()}
+                  className={`p-2 rounded-lg transition-colors ${
+                    activeTool === tool
+                      ? 'text-primary shadow-neon-purple bg-primary/10'
+                      : 'text-white/40 hover:text-white'
+                  }`}
+                  title={tooltips[tool]}
+                >
+                  <span className="material-symbols-outlined">{toolIcons[tool]}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Annotation Tool buttons */}
+          <div className="flex items-center space-x-2 border-r border-white/10 pr-6">
+            {(['ruler', 'arrow', 'angle', 'rect', 'ellipse', 'freehand'] as AnnotationTool[]).map(tool => {
+              const tooltips: Record<AnnotationTool, string> = {
+                ruler: `${t.ruler} (R)`,
+                arrow: `${t.arrow} (A)`,
+                angle: `${t.angle} (G)`,
+                rect: `${t.rectangle} (B)`,
+                ellipse: `${t.ellipse} (E)`,
+                freehand: `${t.freehand} (F)`,
+                eraser: `${t.eraser} (X)`,
+              };
+              return (
+                <button
+                  key={tool}
+                  onClick={() => onSetActiveTool(tool)}
+                  onMouseDown={(e) => e.stopPropagation()}
+                  className={`p-2 rounded-lg transition-colors ${
+                    activeTool === tool
+                      ? 'text-accent-cyan shadow-neon-cyan bg-accent-cyan/10'
+                      : 'text-white/40 hover:text-white'
+                  }`}
+                  title={tooltips[tool]}
+                >
+                  <span className="material-symbols-outlined">{toolIcons[tool]}</span>
+                </button>
+              );
+            })}
+            {/* Eraser tool - separate styling (red) */}
+            <button
+              onClick={() => onSetActiveTool('eraser')}
+              onMouseDown={(e) => e.stopPropagation()}
+              className={`p-2 rounded-lg transition-colors ${
+                activeTool === 'eraser'
+                  ? 'text-red-400 shadow-[0_0_12px_rgba(248,113,113,0.6)] bg-red-400/10'
+                  : 'text-white/40 hover:text-red-400'
+              }`}
+              title={`${t.eraser} (X) - ${t.dragToDelete}`}
+            >
+              <span className="material-symbols-outlined">{toolIcons.eraser}</span>
+            </button>
           </div>
 
           {/* Action buttons */}
@@ -148,7 +207,7 @@ export default function Toolbar({
               className={`p-2 rounded-lg transition-colors ${
                 showWlPresets ? 'text-primary shadow-neon-purple bg-primary/10' : 'text-white/40 hover:text-white'
               } disabled:opacity-20`}
-              title="W/L Presets"
+              title={t.wlPresets}
             >
               <span className="material-symbols-outlined">tune</span>
             </button>
@@ -156,7 +215,7 @@ export default function Toolbar({
               onClick={onResetToolState}
               onMouseDown={(e) => e.stopPropagation()}
               className="p-2 rounded-lg text-white/40 hover:text-white transition-colors"
-              title="Reset W/L, Zoom, Pan"
+              title={t.resetView}
             >
               <span className="material-symbols-outlined">restart_alt</span>
             </button>
@@ -165,7 +224,7 @@ export default function Toolbar({
               onMouseDown={(e) => e.stopPropagation()}
               disabled={!currentInstanceData}
               className="p-2 rounded-lg text-white/40 hover:text-white transition-colors disabled:opacity-20"
-              title="Export PNG"
+              title={t.exportPng}
             >
               <span className="material-symbols-outlined">download</span>
             </button>
@@ -175,15 +234,28 @@ export default function Toolbar({
               className={`p-2 rounded-lg transition-colors ${
                 showTags ? 'text-accent-cyan shadow-neon-cyan bg-accent-cyan/10' : 'text-white/40 hover:text-white'
               }`}
-              title="DICOM Tags"
+              title={t.dicomTags}
             >
               <span className="material-symbols-outlined">label</span>
+            </button>
+            <button
+              onClick={onToggleMpr}
+              onMouseDown={(e) => e.stopPropagation()}
+              disabled={!isMprCapable}
+              className={`p-2 rounded-lg transition-colors ${
+                showMpr
+                  ? 'text-green-400 shadow-[0_0_12px_rgba(74,222,128,0.6)] bg-green-400/10'
+                  : 'text-white/40 hover:text-white'
+              } disabled:opacity-20 disabled:cursor-not-allowed`}
+              title={isMprCapable ? `${t.mprReconstruction} (M)` : t.mprRequires}
+            >
+              <span className="material-symbols-outlined">view_in_ar</span>
             </button>
           </div>
 
           {/* Layout buttons */}
           <div className="flex items-center space-x-2">
-            <p className="text-[10px] font-mono uppercase text-white/30 mr-2">Layout</p>
+            <p className="text-[10px] font-mono uppercase text-white/30 mr-2">{t.layout}</p>
             {(['1x1', '1x2', '2x2'] as ViewportLayout[]).map(layout => (
               <button
                 key={layout}
@@ -194,7 +266,7 @@ export default function Toolbar({
                     ? 'text-white border-primary/30 hover:border-primary/50'
                     : 'text-white/60 hover:text-white hover:border-white/30'
                 }`}
-                title={`${layout} layout`}
+                title={`${layout} ${t.layout.toLowerCase()}`}
               >
                 {layout}
               </button>
@@ -244,9 +316,9 @@ export default function Toolbar({
             <button
               onClick={onResetWl}
               className="px-3 py-1 rounded-lg text-[11px] font-mono bg-white/5 text-white/40 border border-white/10 hover:bg-white/10 hover:text-white transition-all"
-              title="Reset to DICOM defaults"
+              title={t.resetToDicomDefaults}
             >
-              Auto
+              {t.auto}
             </button>
           </div>
         </div>

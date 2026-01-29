@@ -43,10 +43,21 @@ pub struct InstanceRecord {
     pub rows: i32,
     pub columns: i32,
     pub bits_allocated: i32,
+    pub bits_stored: i32,
+    pub samples_per_pixel: i32,
+    pub number_of_frames: i32,
     pub window_center: Option<f64>,
     pub window_width: Option<f64>,
     pub rescale_slope: f64,
     pub rescale_intercept: f64,
+    pub pixel_spacing_row: Option<f64>,
+    pub pixel_spacing_col: Option<f64>,
+    // MPR fields
+    pub image_position_x: Option<f64>,
+    pub image_position_y: Option<f64>,
+    pub image_position_z: Option<f64>,
+    pub image_orientation: Option<String>, // Stored as "rx,ry,rz,cx,cy,cz"
+    pub slice_thickness: Option<f64>,
     pub cache_status: String,
 }
 
@@ -218,9 +229,13 @@ pub fn insert_series(conn: &Connection, series: &SeriesRecord) -> SqlResult<()> 
 pub fn get_series_instances(conn: &Connection, series_uid: &str) -> SqlResult<Vec<InstanceRecord>> {
     let mut stmt = conn.prepare(
         "SELECT sop_instance_uid, series_instance_uid, study_instance_uid, instance_number,
-                slice_location, rows, columns, bits_allocated, window_center, window_width,
-                rescale_slope, rescale_intercept, cache_status
-         FROM instances WHERE series_instance_uid = ? ORDER BY COALESCE(instance_number, slice_location, 0)",
+                slice_location, rows, columns, bits_allocated, bits_stored, samples_per_pixel,
+                window_center, window_width, rescale_slope, rescale_intercept,
+                pixel_spacing_row, pixel_spacing_col,
+                image_position_x, image_position_y, image_position_z,
+                image_orientation, slice_thickness, cache_status,
+                COALESCE((SELECT COUNT(*) FROM instances i2 WHERE i2.sop_instance_uid = instances.sop_instance_uid), 1) as number_of_frames
+         FROM instances WHERE series_instance_uid = ? ORDER BY COALESCE(slice_location, instance_number, 0)",
     )?;
 
     let rows = stmt.query_map([series_uid], |row| row_to_instance(row))?;
@@ -230,8 +245,11 @@ pub fn get_series_instances(conn: &Connection, series_uid: &str) -> SqlResult<Ve
 pub fn get_instance(conn: &Connection, sop_uid: &str) -> SqlResult<Option<InstanceRecord>> {
     let mut stmt = conn.prepare(
         "SELECT sop_instance_uid, series_instance_uid, study_instance_uid, instance_number,
-                slice_location, rows, columns, bits_allocated, window_center, window_width,
-                rescale_slope, rescale_intercept, cache_status
+                slice_location, rows, columns, bits_allocated, bits_stored, samples_per_pixel,
+                window_center, window_width, rescale_slope, rescale_intercept,
+                pixel_spacing_row, pixel_spacing_col,
+                image_position_x, image_position_y, image_position_z,
+                image_orientation, slice_thickness, cache_status, 1 as number_of_frames
          FROM instances WHERE sop_instance_uid = ?",
     )?;
 
@@ -246,10 +264,12 @@ pub fn insert_instance(conn: &Connection, inst: &InstanceRecord, study_uid: &str
     conn.execute(
         "INSERT OR REPLACE INTO instances
          (sop_instance_uid, series_instance_uid, study_instance_uid, instance_number,
-          slice_location, rows, columns, bits_allocated,
+          slice_location, rows, columns, bits_allocated, bits_stored, samples_per_pixel,
           window_center, window_width, rescale_slope, rescale_intercept,
-          cache_status, original_file_path)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          pixel_spacing_row, pixel_spacing_col,
+          image_position_x, image_position_y, image_position_z,
+          image_orientation, slice_thickness, cache_status, original_file_path)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         params![
             inst.sop_instance_uid,
             inst.series_instance_uid,
@@ -259,10 +279,19 @@ pub fn insert_instance(conn: &Connection, inst: &InstanceRecord, study_uid: &str
             inst.rows,
             inst.columns,
             inst.bits_allocated,
+            inst.bits_stored,
+            inst.samples_per_pixel,
             inst.window_center,
             inst.window_width,
             inst.rescale_slope,
             inst.rescale_intercept,
+            inst.pixel_spacing_row,
+            inst.pixel_spacing_col,
+            inst.image_position_x,
+            inst.image_position_y,
+            inst.image_position_z,
+            inst.image_orientation,
+            inst.slice_thickness,
             inst.cache_status,
             original_file_path,
         ],
@@ -361,10 +390,20 @@ fn row_to_instance(row: &Row) -> SqlResult<InstanceRecord> {
         rows: row.get(5)?,
         columns: row.get(6)?,
         bits_allocated: row.get(7)?,
-        window_center: row.get(8)?,
-        window_width: row.get(9)?,
-        rescale_slope: row.get::<_, Option<f64>>(10)?.unwrap_or(1.0),
-        rescale_intercept: row.get::<_, Option<f64>>(11)?.unwrap_or(0.0),
-        cache_status: row.get::<_, Option<String>>(12)?.unwrap_or_else(|| "none".to_string()),
+        bits_stored: row.get::<_, Option<i32>>(8)?.unwrap_or(16),
+        samples_per_pixel: row.get::<_, Option<i32>>(9)?.unwrap_or(1),
+        window_center: row.get(10)?,
+        window_width: row.get(11)?,
+        rescale_slope: row.get::<_, Option<f64>>(12)?.unwrap_or(1.0),
+        rescale_intercept: row.get::<_, Option<f64>>(13)?.unwrap_or(0.0),
+        pixel_spacing_row: row.get(14)?,
+        pixel_spacing_col: row.get(15)?,
+        image_position_x: row.get(16)?,
+        image_position_y: row.get(17)?,
+        image_position_z: row.get(18)?,
+        image_orientation: row.get(19)?,
+        slice_thickness: row.get(20)?,
+        cache_status: row.get::<_, Option<String>>(21)?.unwrap_or_else(|| "none".to_string()),
+        number_of_frames: row.get::<_, Option<i32>>(22)?.unwrap_or(1),
     })
 }

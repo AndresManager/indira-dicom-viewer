@@ -8,7 +8,20 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tauri::State;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use tauri::{AppHandle, Emitter, State};
+
+/// Progress event payload for study loading
+/// Emitted via Tauri events during long operations
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudyLoadProgress {
+    pub phase: String,        // "scanning", "building", "caching", "complete"
+    pub current: usize,
+    pub total: usize,
+    pub percent: f32,
+    pub message: String,
+}
 
 /// Study metadata returned to frontend
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -76,6 +89,12 @@ pub struct InstanceMetadata {
     pub window_center: Option<f64>,
     pub window_width: Option<f64>,
     pub bits_stored: u16,
+    pub pixel_spacing: Option<(f64, f64)>,
+    // MPR fields
+    pub slice_location: Option<f64>,
+    pub slice_thickness: Option<f64>,
+    pub image_position: Option<[f64; 3]>,
+    pub image_orientation: Option<[f64; 6]>,
 }
 
 /// Get study metadata by Study Instance UID
@@ -144,6 +163,12 @@ pub async fn get_series_instances(
                         window_center: i.window_center,
                         window_width: i.window_width,
                         bits_stored: i.bits_stored,
+                        pixel_spacing: i.pixel_spacing,
+                        // MPR fields
+                        slice_location: i.slice_location,
+                        slice_thickness: i.slice_thickness,
+                        image_position: i.image_position,
+                        image_orientation: i.image_orientation,
                     })
                     .collect();
                 return Ok(instances);
@@ -211,7 +236,7 @@ fn build_studies(
         series.instances.push(LoadedInstance {
             sop_uid: meta.sop_instance_uid.clone(),
             instance_number: meta.instance_number,
-            slice_location: None,
+            slice_location: meta.slice_location,
             rows: meta.rows,
             columns: meta.columns,
             bits_allocated: meta.bits_allocated,
@@ -226,33 +251,85 @@ fn build_studies(
             pixel_spacing: meta.pixel_spacing,
             number_of_frames: meta.number_of_frames,
             file_path: Some(meta.file_path.clone()),
+            // MPR fields
+            image_position: meta.image_position,
+            image_orientation: meta.image_orientation,
+            slice_thickness: meta.slice_thickness,
         });
     }
 
     studies_map
 }
 
-/// Open a DICOM folder and scan for DICOM files
+/// Open a DICOM folder and scan for DICOM files (with progress events)
 #[tauri::command]
 pub async fn open_dicom_folder(
+    app: AppHandle,
     state: State<'_, Arc<AppState>>,
     folder_path: String,
 ) -> Result<StudyMetadata, String> {
-    tracing::info!(path = %folder_path, "Scanning DICOM folder");
+    tracing::info!(path = %folder_path, "Scanning DICOM folder (parallel)");
 
     let path = PathBuf::from(&folder_path);
     if !path.exists() || !path.is_dir() {
         return Err(format!("Invalid directory: {}", folder_path));
     }
 
-    let dicom_files = dicom::scan_directory(&path)?;
+    // Emit start event
+    let _ = app.emit("study-load-progress", &StudyLoadProgress {
+        phase: "scanning".to_string(),
+        current: 0,
+        total: 0,
+        percent: 0.0,
+        message: "Starting DICOM scan...".to_string(),
+    });
+
+    // Create progress callback that emits Tauri events
+    let app_handle = app.clone();
+    let last_emitted = Arc::new(AtomicUsize::new(0));
+    let last_emitted_clone = last_emitted.clone();
+
+    let progress_callback: dicom::ScanProgressFn = Box::new(move |current, total| {
+        // Only emit every 5 files to avoid flooding (or on first/last)
+        let last = last_emitted_clone.load(Ordering::Relaxed);
+        if current == 1 || current == total || current >= last + 5 {
+            last_emitted_clone.store(current, Ordering::Relaxed);
+            let percent = (current as f32 / total as f32) * 100.0;
+            let progress = StudyLoadProgress {
+                phase: "scanning".to_string(),
+                current,
+                total,
+                percent,
+                message: format!("Scanning file {} of {}", current, total),
+            };
+            let _ = app_handle.emit("study-load-progress", &progress);
+        }
+    });
+
+    // Use parallel scanning with progress (blocking task for CPU-bound work)
+    let dicom_files = tokio::task::spawn_blocking(move || {
+        dicom::scan_directory_with_progress(&path, Some(progress_callback))
+    })
+    .await
+    .map_err(|e| format!("Scan task failed: {}", e))??;
+
     if dicom_files.is_empty() {
         return Err("No DICOM files found in folder".to_string());
     }
 
-    tracing::info!(count = dicom_files.len(), "Found DICOM files");
+    tracing::info!(count = dicom_files.len(), "Found DICOM files (parallel scan complete)");
 
-    let studies_map = build_studies(dicom_files, Some(path));
+    // Emit building phase
+    let _ = app.emit("study-load-progress", &StudyLoadProgress {
+        phase: "building".to_string(),
+        current: dicom_files.len(),
+        total: dicom_files.len(),
+        percent: 75.0,
+        message: format!("Building study from {} files...", dicom_files.len()),
+    });
+
+    let source_path = PathBuf::from(&folder_path);
+    let studies_map = build_studies(dicom_files, Some(source_path));
     let mut first_result: Option<StudyMetadata> = None;
 
     for (study_uid, study) in studies_map {
@@ -272,7 +349,11 @@ pub async fn open_dicom_folder(
         // Copy original DICOM files to L3 cache in background
         let cache = state.cache.clone();
         let study_clone = study.clone();
+        let app_for_cache = app.clone();
         std::thread::spawn(move || {
+            let total_instances: usize = study_clone.series.iter().map(|s| s.instances.len()).sum();
+            let mut copied = 0usize;
+
             for series in &study_clone.series {
                 for instance in &series.instances {
                     if let Some(ref fp) = instance.file_path {
@@ -282,9 +363,22 @@ pub async fn open_dicom_folder(
                             &instance.sop_uid,
                             fp,
                         );
+                        copied += 1;
+
+                        // Emit caching progress every 10 files
+                        if copied % 10 == 0 || copied == total_instances {
+                            let _ = app_for_cache.emit("study-load-progress", &StudyLoadProgress {
+                                phase: "caching".to_string(),
+                                current: copied,
+                                total: total_instances,
+                                percent: 75.0 + (copied as f32 / total_instances as f32) * 25.0,
+                                message: format!("Caching {} of {} files...", copied, total_instances),
+                            });
+                        }
                     }
                 }
             }
+
             tracing::info!(
                 study_uid = %study_clone.study_uid,
                 "L3 background copy complete"
@@ -296,19 +390,65 @@ pub async fn open_dicom_folder(
         state.load_study(study);
     }
 
+    // Emit completion
+    let _ = app.emit("study-load-progress", &StudyLoadProgress {
+        phase: "complete".to_string(),
+        current: 100,
+        total: 100,
+        percent: 100.0,
+        message: "Study loaded successfully".to_string(),
+    });
+
     first_result.ok_or_else(|| "No studies found".to_string())
 }
 
-/// Open individual DICOM files (not a folder)
+/// Open individual DICOM files (not a folder) - uses parallel parsing
 #[tauri::command]
 pub async fn open_dicom_files(
+    app: AppHandle,
     state: State<'_, Arc<AppState>>,
     file_paths: Vec<String>,
 ) -> Result<StudyMetadata, String> {
-    tracing::info!(count = file_paths.len(), "Opening individual DICOM files");
+    tracing::info!(count = file_paths.len(), "Opening individual DICOM files (parallel)");
+
+    // Emit start event
+    let _ = app.emit("study-load-progress", &StudyLoadProgress {
+        phase: "scanning".to_string(),
+        current: 0,
+        total: file_paths.len(),
+        percent: 0.0,
+        message: format!("Parsing {} files...", file_paths.len()),
+    });
 
     let paths: Vec<PathBuf> = file_paths.iter().map(PathBuf::from).collect();
-    let dicom_files = dicom::parse_files(&paths)?;
+
+    // Create progress callback
+    let app_handle = app.clone();
+    let last_emitted = Arc::new(AtomicUsize::new(0));
+    let last_emitted_clone = last_emitted.clone();
+
+    let progress_callback: dicom::ScanProgressFn = Box::new(move |current, total| {
+        let last = last_emitted_clone.load(Ordering::Relaxed);
+        if current == 1 || current == total || current >= last + 5 {
+            last_emitted_clone.store(current, Ordering::Relaxed);
+            let percent = (current as f32 / total as f32) * 100.0;
+            let progress = StudyLoadProgress {
+                phase: "scanning".to_string(),
+                current,
+                total,
+                percent,
+                message: format!("Parsing file {} of {}", current, total),
+            };
+            let _ = app_handle.emit("study-load-progress", &progress);
+        }
+    });
+
+    // Use parallel parsing with progress
+    let dicom_files = tokio::task::spawn_blocking(move || {
+        dicom::parse_files_with_progress(&paths, Some(progress_callback))
+    })
+    .await
+    .map_err(|e| format!("Parse task failed: {}", e))??;
 
     if dicom_files.is_empty() {
         return Err("No valid DICOM files found".to_string());
@@ -353,6 +493,15 @@ pub async fn open_dicom_files(
         state.load_study(study);
     }
 
+    // Emit completion
+    let _ = app.emit("study-load-progress", &StudyLoadProgress {
+        phase: "complete".to_string(),
+        current: 100,
+        total: 100,
+        percent: 100.0,
+        message: "Files loaded successfully".to_string(),
+    });
+
     first_result.ok_or_else(|| "No studies found in files".to_string())
 }
 
@@ -383,6 +532,61 @@ pub async fn update_prefetch_window(
         .update_window(current_index, &all_sop_uids)
         .await;
     Ok(())
+}
+
+/// Trigger batch prefetch when user selects a series
+/// Queues all images in the series for background prefetching
+#[tauri::command]
+pub async fn prefetch_series(
+    state: State<'_, Arc<AppState>>,
+    series_uid: String,
+) -> Result<usize, String> {
+    tracing::info!(series_uid = %series_uid, "Starting batch series prefetch");
+
+    // Collect SOP UIDs while holding the lock, then release it
+    let sop_uids: Option<Vec<String>> = {
+        let studies = state.loaded_studies.read();
+        let mut result = None;
+        for study in studies.values() {
+            for series in &study.series {
+                if series.series_uid == series_uid {
+                    result = Some(
+                        series.instances
+                            .iter()
+                            .map(|i| i.sop_uid.clone())
+                            .collect()
+                    );
+                    break;
+                }
+            }
+            if result.is_some() {
+                break;
+            }
+        }
+        result
+    }; // Lock released here
+
+    // Now process outside the lock
+    if let Some(sop_uids) = sop_uids {
+        let count = sop_uids.len();
+
+        // Queue all images with appropriate priorities
+        for (idx, sop_uid) in sop_uids.iter().enumerate() {
+            let priority = if idx < 5 {
+                crate::prefetch::Priority::Immediate
+            } else if idx < 15 {
+                crate::prefetch::Priority::Window
+            } else {
+                crate::prefetch::Priority::Background
+            };
+            state.prefetch.request(sop_uid.clone(), priority).await;
+        }
+
+        tracing::info!(count = count, "Queued series for prefetch");
+        return Ok(count);
+    }
+
+    Ok(0)
 }
 
 /// Get all DICOM tags for an instance (for tag viewer panel)

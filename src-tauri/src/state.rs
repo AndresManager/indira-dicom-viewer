@@ -73,6 +73,13 @@ pub struct LoadedInstance {
     pub pixel_spacing: Option<(f64, f64)>,
     pub number_of_frames: u32,
     pub file_path: Option<PathBuf>,
+    // MPR-related fields
+    /// Image Position Patient [x, y, z] in mm
+    pub image_position: Option<[f64; 3]>,
+    /// Image Orientation Patient [row_x, row_y, row_z, col_x, col_y, col_z]
+    pub image_orientation: Option<[f64; 6]>,
+    /// Slice Thickness in mm
+    pub slice_thickness: Option<f64>,
 }
 
 impl AppState {
@@ -182,6 +189,11 @@ impl AppState {
             }
 
             for instance in &series.instances {
+                // Convert image_orientation array to comma-separated string for DB storage
+                let image_orientation_str = instance.image_orientation.map(|o| {
+                    format!("{},{},{},{},{},{}", o[0], o[1], o[2], o[3], o[4], o[5])
+                });
+
                 let ir = InstanceRecord {
                     sop_instance_uid: instance.sop_uid.clone(),
                     series_instance_uid: series.series_uid.clone(),
@@ -191,10 +203,21 @@ impl AppState {
                     rows: instance.rows as i32,
                     columns: instance.columns as i32,
                     bits_allocated: instance.bits_allocated as i32,
+                    bits_stored: instance.bits_stored as i32,
+                    samples_per_pixel: instance.samples_per_pixel as i32,
+                    number_of_frames: instance.number_of_frames as i32,
                     window_center: instance.window_center,
                     window_width: instance.window_width,
                     rescale_slope: instance.rescale_slope,
                     rescale_intercept: instance.rescale_intercept,
+                    pixel_spacing_row: instance.pixel_spacing.map(|ps| ps.0),
+                    pixel_spacing_col: instance.pixel_spacing.map(|ps| ps.1),
+                    // MPR fields
+                    image_position_x: instance.image_position.map(|p| p[0]),
+                    image_position_y: instance.image_position.map(|p| p[1]),
+                    image_position_z: instance.image_position.map(|p| p[2]),
+                    image_orientation: image_orientation_str,
+                    slice_thickness: instance.slice_thickness,
                     cache_status: "none".to_string(),
                 };
                 let file_path_str = instance.file_path.as_ref().map(|p| p.to_string_lossy().to_string());
@@ -257,6 +280,30 @@ impl AppState {
                         has_valid_files = true;
                     }
 
+                    // Parse pixel spacing from DB
+                    let pixel_spacing = match (di.pixel_spacing_row, di.pixel_spacing_col) {
+                        (Some(row), Some(col)) => Some((row, col)),
+                        _ => None,
+                    };
+
+                    // Parse image position from DB
+                    let image_position = match (di.image_position_x, di.image_position_y, di.image_position_z) {
+                        (Some(x), Some(y), Some(z)) => Some([x, y, z]),
+                        _ => None,
+                    };
+
+                    // Parse image orientation from comma-separated string
+                    let image_orientation = di.image_orientation.as_ref().and_then(|s| {
+                        let parts: Vec<f64> = s.split(',')
+                            .filter_map(|p| p.trim().parse().ok())
+                            .collect();
+                        if parts.len() >= 6 {
+                            Some([parts[0], parts[1], parts[2], parts[3], parts[4], parts[5]])
+                        } else {
+                            None
+                        }
+                    });
+
                     loaded_instances.push(LoadedInstance {
                         sop_uid: di.sop_instance_uid.clone(),
                         instance_number: di.instance_number,
@@ -264,17 +311,21 @@ impl AppState {
                         rows: di.rows as u16,
                         columns: di.columns as u16,
                         bits_allocated: di.bits_allocated as u16,
-                        bits_stored: di.bits_allocated as u16,
+                        bits_stored: di.bits_stored as u16,
                         pixel_representation: 0,
-                        samples_per_pixel: 1,
+                        samples_per_pixel: di.samples_per_pixel as u16,
                         photometric_interpretation: "MONOCHROME2".to_string(),
                         window_center: di.window_center,
                         window_width: di.window_width,
                         rescale_slope: di.rescale_slope,
                         rescale_intercept: di.rescale_intercept,
-                        pixel_spacing: None,
-                        number_of_frames: 1,
+                        pixel_spacing,
+                        number_of_frames: di.number_of_frames as u32,
                         file_path,
+                        // MPR fields
+                        image_position,
+                        image_orientation,
+                        slice_thickness: di.slice_thickness,
                     });
                 }
 

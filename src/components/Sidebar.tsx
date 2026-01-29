@@ -1,5 +1,6 @@
 import { useRef } from 'react';
 import type { Study, OpenMode } from '../types';
+import { useI18n } from '../i18n';
 
 interface SidebarProps {
   studies: Study[];
@@ -10,6 +11,7 @@ interface SidebarProps {
   onSelectStudy: (study: Study) => void;
   onClear: () => void;
   onToggleWorklist: () => void;
+  onToggleSettings: () => void;
   onStartDrag: (e: React.DragEvent, type: 'study' | 'series', uid: string) => void;
   onEndDrag: () => void;
 }
@@ -23,10 +25,12 @@ export default function Sidebar({
   onSelectStudy,
   onClear,
   onToggleWorklist,
+  onToggleSettings,
   onStartDrag,
   onEndDrag,
 }: SidebarProps) {
   const dragPayloadRef = useRef<boolean>(false);
+  const { t } = useI18n();
 
   return (
     <aside className="w-72 bg-matte-charcoal border-r border-white/5 flex flex-col p-6 z-30">
@@ -42,7 +46,7 @@ export default function Sidebar({
       {/* Operations */}
       <div className="space-y-6">
         <div>
-          <p className="text-[10px] font-mono uppercase text-white/40 tracking-widest mb-4">Operations</p>
+          <p className="text-[10px] font-mono uppercase text-white/40 tracking-widest mb-4">{t.operations}</p>
           <div className="space-y-3">
             <button
               onClick={() => onOpen('folder')}
@@ -51,7 +55,7 @@ export default function Sidebar({
             >
               <div className="flex items-center space-x-3">
                 <span className="material-symbols-outlined text-primary">folder_open</span>
-                <span className="text-sm font-light">{loading ? 'Loading...' : 'Open DICOM Folder'}</span>
+                <span className="text-sm font-light">{loading ? t.loading : t.openDicomFolder}</span>
               </div>
               <span className="text-[10px] font-mono text-primary/60 group-hover:text-primary">&#x2318;O</span>
             </button>
@@ -63,7 +67,7 @@ export default function Sidebar({
             >
               <div className="flex items-center space-x-3">
                 <span className="material-symbols-outlined opacity-60">upload_file</span>
-                <span className="text-sm font-light">{loading ? 'Loading...' : 'Import Files'}</span>
+                <span className="text-sm font-light">{loading ? t.loading : t.importFiles}</span>
               </div>
               <span className="text-[10px] font-mono opacity-30">&#x2318;I</span>
             </button>
@@ -74,13 +78,13 @@ export default function Sidebar({
         {studies.length > 0 && (
           <div>
             <div className="flex items-center justify-between mb-4">
-              <p className="text-[10px] font-mono uppercase text-white/40 tracking-widest">Studies ({studies.length})</p>
+              <p className="text-[10px] font-mono uppercase text-white/40 tracking-widest">{t.studies} ({studies.length})</p>
               <button
                 onClick={onClear}
                 disabled={loading || studies.length === 0}
                 className="text-[10px] font-mono text-red-400/60 hover:text-red-400 transition-colors disabled:opacity-30"
               >
-                Clear All
+                {t.clearAll}
               </button>
             </div>
             <div className="space-y-2 max-h-[240px] overflow-y-auto">
@@ -97,12 +101,12 @@ export default function Sidebar({
                       : 'bg-white/5 border border-white/5 hover:bg-white/10 hover:border-white/10'
                   }`}
                 >
-                  <p className="text-xs text-white truncate">{study.patientName || 'Unknown Patient'}</p>
+                  <p className="text-xs text-white truncate">{study.patientName || t.patient}</p>
                   <p className="text-[10px] text-white/40 mt-1">
-                    {study.studyDate || 'No date'} &middot; {study.modalities.join(', ') || 'Unknown'}
+                    {study.studyDate || t.studyDate} &middot; {study.modalities.join(', ') || t.modality}
                   </p>
                   <p className="text-[10px] text-white/30 mt-1">
-                    {study.seriesCount} series &middot; {study.instanceCount} images
+                    {study.seriesCount} {t.series} &middot; {study.instanceCount} {t.images}
                   </p>
                 </button>
               ))}
@@ -112,7 +116,7 @@ export default function Sidebar({
 
         {/* Archives */}
         <div>
-          <p className="text-[10px] font-mono uppercase text-white/40 tracking-widest mb-4">Archives</p>
+          <p className="text-[10px] font-mono uppercase text-white/40 tracking-widest mb-4">{t.archives}</p>
           <div className="space-y-2">
             <button
               onClick={onToggleWorklist}
@@ -123,12 +127,12 @@ export default function Sidebar({
               }`}
             >
               <span className="material-symbols-outlined text-sm">history</span>
-              <span className="text-xs">Recent Studies</span>
+              <span className="text-xs">{t.recentStudies}</span>
               {showWorklist && <span className="ml-auto w-1.5 h-1.5 rounded-full bg-primary animate-pulse"></span>}
             </button>
             <div className="p-3 flex items-center space-x-3 rounded-lg hover:bg-white/5 cursor-not-allowed opacity-40">
               <span className="material-symbols-outlined text-sm">cloud_done</span>
-              <span className="text-xs">PACS Server</span>
+              <span className="text-xs">{t.pacsServer}</span>
             </div>
           </div>
         </div>
@@ -147,9 +151,9 @@ export default function Sidebar({
             <p className="text-[9px] opacity-40">Chief Radiologist</p>
           </div>
           <button
-            onClick={() => window.location.reload()}
+            onClick={onToggleSettings}
             className="ml-auto text-white/40 hover:text-white transition-colors"
-            title="Settings / Reload"
+            title={t.settings}
           >
             <span className="material-symbols-outlined text-sm">settings</span>
           </button>

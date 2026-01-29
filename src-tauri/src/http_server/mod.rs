@@ -2,6 +2,7 @@
 //!
 //! Axum-based HTTP server for serving pixel data to Cornerstone.js
 //! Runs on 127.0.0.1 for local-only access.
+//! Uses rayon for parallel pixel processing.
 
 use axum::{
     extract::{Path as AxumPath, Query, State},
@@ -10,6 +11,7 @@ use axum::{
     routing::get,
     Json, Router,
 };
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tokio::net::TcpListener;
@@ -18,7 +20,9 @@ use tower_http::trace::TraceLayer;
 
 use crate::cache::CacheLevel;
 use crate::dicom;
+use crate::mpr::{self, MprOrientation, SlicePlane, VolumeData};
 use crate::state::AppState;
+use std::sync::RwLock as StdRwLock;
 
 /// Image metadata for Cornerstone
 #[derive(Debug, Serialize)]
@@ -61,6 +65,9 @@ pub async fn start_server(state: Arc<AppState>) -> anyhow::Result<()> {
         .route("/image/:sop_uid/metadata", get(get_image_metadata))
         .route("/image/:sop_uid/thumbnail", get(get_thumbnail))
         .route("/studies", get(list_studies))
+        // MPR endpoints
+        .route("/mpr/:series_uid/info", get(get_mpr_info))
+        .route("/mpr/:series_uid/slice/:orientation", get(get_mpr_slice))
         .layer(cors)
         .layer(TraceLayer::new_for_http())
         .with_state(state.clone());
@@ -333,25 +340,25 @@ fn render_frame_to_png(
         return render_rgb_png(frame_data, rows, cols, samples_per_pixel, bits_allocated);
     }
 
-    // --- Grayscale path ---
+    // --- Grayscale path (parallelized with rayon) ---
     let values: Vec<f64> = if bits_allocated == 8 {
         if pixel_representation == 1 {
-            frame_data.iter().map(|&b| (b as i8) as f64 * slope + intercept).collect()
+            frame_data.par_iter().map(|&b| (b as i8) as f64 * slope + intercept).collect()
         } else {
-            frame_data.iter().map(|&b| b as f64 * slope + intercept).collect()
+            frame_data.par_iter().map(|&b| b as f64 * slope + intercept).collect()
         }
     } else if bits_allocated == 16 {
         if pixel_representation == 1 {
-            frame_data.chunks_exact(2)
+            frame_data.par_chunks_exact(2)
                 .map(|b| i16::from_le_bytes([b[0], b[1]]) as f64 * slope + intercept)
                 .collect()
         } else {
-            frame_data.chunks_exact(2)
+            frame_data.par_chunks_exact(2)
                 .map(|b| u16::from_le_bytes([b[0], b[1]]) as f64 * slope + intercept)
                 .collect()
         }
     } else if bits_allocated == 32 {
-        frame_data.chunks_exact(4)
+        frame_data.par_chunks_exact(4)
             .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64 * slope + intercept)
             .collect()
     } else {
@@ -389,8 +396,9 @@ fn render_frame_to_png(
     let invert = photometric == "MONOCHROME1";
     let pixel_count = rows * cols;
 
-    let gray_pixels: Vec<u8> = values.iter()
-        .take(pixel_count)
+    // Parallel pixel normalization with rayon
+    let gray_pixels: Vec<u8> = values[..pixel_count.min(values.len())]
+        .par_iter()
         .map(|&v| {
             let range = max_val - min_val;
             let normalized = if range > 0.0 {
@@ -645,4 +653,319 @@ async fn list_studies(State(state): State<Arc<AppState>>) -> impl IntoResponse {
         }))
         .collect();
     Json(study_list)
+}
+
+// ════════════════════════════════════════════════════════════════════════════════
+// MPR ENDPOINTS
+// ════════════════════════════════════════════════════════════════════════════════
+
+/// Global cache for built volumes (series_uid -> VolumeData)
+/// We use a simple lazy_static style approach with a RwLock
+static VOLUME_CACHE: std::sync::OnceLock<StdRwLock<std::collections::HashMap<String, Arc<VolumeData>>>> =
+    std::sync::OnceLock::new();
+
+fn get_volume_cache() -> &'static StdRwLock<std::collections::HashMap<String, Arc<VolumeData>>> {
+    VOLUME_CACHE.get_or_init(|| StdRwLock::new(std::collections::HashMap::new()))
+}
+
+/// MPR info response
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MprInfo {
+    pub is_capable: bool,
+    pub slice_count: usize,
+    pub dimensions: Option<[usize; 3]>,
+    pub spacing: Option<[f64; 3]>,
+    pub origin: Option<[f64; 3]>,
+    pub bounds_min: Option<[f64; 3]>,
+    pub bounds_max: Option<[f64; 3]>,
+    pub center: Option<[f64; 3]>,
+}
+
+/// Query parameters for MPR slice request
+#[derive(Debug, Deserialize)]
+pub struct MprSliceQuery {
+    pub position: Option<f64>,     // Position in mm along the normal axis
+    pub window_center: Option<f64>,
+    pub window_width: Option<f64>,
+}
+
+/// Helper to get series instances without holding lock across await
+fn get_series_instances_sync(
+    state: &AppState,
+    series_uid: &str,
+) -> Option<Vec<crate::state::LoadedInstance>> {
+    let studies = state.loaded_studies.read();
+    for study in studies.values() {
+        for series in &study.series {
+            if series.series_uid == series_uid {
+                return Some(series.instances.clone());
+            }
+        }
+    }
+    None
+}
+
+/// Helper to get series instances with W/L defaults
+fn get_series_instances_with_wl_sync(
+    state: &AppState,
+    series_uid: &str,
+) -> Option<(Vec<crate::state::LoadedInstance>, Option<f64>, Option<f64>)> {
+    let studies = state.loaded_studies.read();
+    for study in studies.values() {
+        for series in &study.series {
+            if series.series_uid == series_uid {
+                let (wc, ww) = series.instances.first()
+                    .map(|i| (i.window_center, i.window_width))
+                    .unwrap_or((None, None));
+                return Some((series.instances.clone(), wc, ww));
+            }
+        }
+    }
+    None
+}
+
+/// Get MPR capability info for a series
+async fn get_mpr_info(
+    AxumPath(series_uid): AxumPath<String>,
+    State(state): State<Arc<AppState>>,
+) -> Json<MprInfo> {
+    tracing::debug!(series_uid = %series_uid, "MPR info request");
+
+    // Get instances without holding lock across await
+    let instances = match get_series_instances_sync(&state, &series_uid) {
+        Some(i) => i,
+        None => {
+            return Json(MprInfo {
+                is_capable: false,
+                slice_count: 0,
+                dimensions: None,
+                spacing: None,
+                origin: None,
+                bounds_min: None,
+                bounds_max: None,
+                center: None,
+            });
+        }
+    };
+
+    let is_capable = mpr::is_mpr_capable(&instances);
+
+    if !is_capable {
+        return Json(MprInfo {
+            is_capable: false,
+            slice_count: instances.len(),
+            dimensions: None,
+            spacing: None,
+            origin: None,
+            bounds_min: None,
+            bounds_max: None,
+            center: None,
+        });
+    }
+
+    // Try to build or get cached volume
+    let volume = get_or_build_volume(&series_uid, &instances, &state).await;
+
+    match volume {
+        Ok(vol) => {
+            let (bounds_min, bounds_max) = vol.world_bounds();
+            let center = vol.center();
+
+            Json(MprInfo {
+                is_capable: true,
+                slice_count: instances.len(),
+                dimensions: Some(vol.dimensions),
+                spacing: Some(vol.spacing),
+                origin: Some(vol.origin),
+                bounds_min: Some(bounds_min),
+                bounds_max: Some(bounds_max),
+                center: Some(center),
+            })
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "Failed to build volume");
+            Json(MprInfo {
+                is_capable: false,
+                slice_count: instances.len(),
+                dimensions: None,
+                spacing: None,
+                origin: None,
+                bounds_min: None,
+                bounds_max: None,
+                center: None,
+            })
+        }
+    }
+}
+
+/// Get a reconstructed MPR slice as PNG
+async fn get_mpr_slice(
+    AxumPath((series_uid, orientation)): AxumPath<(String, String)>,
+    Query(query): Query<MprSliceQuery>,
+    State(state): State<Arc<AppState>>,
+) -> impl IntoResponse {
+    tracing::debug!(series_uid = %series_uid, orientation = %orientation, position = ?query.position, "MPR slice request");
+
+    // Parse orientation
+    let orientation = match orientation.to_lowercase().as_str() {
+        "axial" => MprOrientation::Axial,
+        "sagittal" => MprOrientation::Sagittal,
+        "coronal" => MprOrientation::Coronal,
+        _ => {
+            return (
+                StatusCode::BAD_REQUEST,
+                [("content-type", "text/plain"), ("cache-control", "no-store")],
+                format!("Invalid orientation: {}. Use axial, sagittal, or coronal.", orientation).into_bytes(),
+            );
+        }
+    };
+
+    // Get instances without holding lock across await
+    let (instances, window_center_default, window_width_default) =
+        match get_series_instances_with_wl_sync(&state, &series_uid) {
+            Some(data) => data,
+            None => {
+                return (
+                    StatusCode::NOT_FOUND,
+                    [("content-type", "text/plain"), ("cache-control", "no-store")],
+                    b"Series not found".to_vec(),
+                );
+            }
+        };
+
+    // Get or build volume
+    let volume = match get_or_build_volume(&series_uid, &instances, &state).await {
+        Ok(v) => v,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                [("content-type", "text/plain"), ("cache-control", "no-store")],
+                format!("Failed to build volume: {}", e).into_bytes(),
+            );
+        }
+    };
+
+    // Determine position (default to center)
+    let (_bounds_min, _bounds_max) = volume.world_bounds();
+    let center = volume.center();
+
+    let position = query.position.unwrap_or_else(|| match orientation {
+        MprOrientation::Axial => center[2],
+        MprOrientation::Sagittal => center[0],
+        MprOrientation::Coronal => center[1],
+    });
+
+    // Create slice plane
+    let plane = match orientation {
+        MprOrientation::Axial => SlicePlane::axial(position, &volume),
+        MprOrientation::Sagittal => SlicePlane::sagittal(position, &volume),
+        MprOrientation::Coronal => SlicePlane::coronal(position, &volume),
+    };
+
+    // Reconstruct the slice (in a blocking task)
+    let vol = volume.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let slice_data = mpr::reconstruct_slice(&vol, &plane);
+        (slice_data, plane.width, plane.height, vol.rescale_slope, vol.rescale_intercept)
+    })
+    .await;
+
+    let (slice_data, width, height, slope, intercept) = match result {
+        Ok(data) => data,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                [("content-type", "text/plain"), ("cache-control", "no-store")],
+                format!("Reconstruction failed: {}", e).into_bytes(),
+            );
+        }
+    };
+
+    // Apply rescale and window/level, then encode to PNG
+    let window_center = query.window_center.or(window_center_default).unwrap_or(40.0);
+    let window_width = query.window_width.or(window_width_default).unwrap_or(400.0);
+
+    let result = tokio::task::spawn_blocking(move || {
+        render_mpr_slice_to_png(&slice_data, width, height, slope, intercept, window_center, window_width)
+    })
+    .await;
+
+    match result {
+        Ok(Ok(png_data)) => (
+            StatusCode::OK,
+            [("content-type", "image/png"), ("cache-control", "no-store")],
+            png_data,
+        ),
+        Ok(Err(e)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            [("content-type", "text/plain"), ("cache-control", "no-store")],
+            format!("PNG render failed: {}", e).into_bytes(),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            [("content-type", "text/plain"), ("cache-control", "no-store")],
+            format!("Task failed: {}", e).into_bytes(),
+        ),
+    }
+}
+
+/// Get or build a volume for a series (with caching)
+async fn get_or_build_volume(
+    series_uid: &str,
+    instances: &[crate::state::LoadedInstance],
+    state: &Arc<AppState>,
+) -> Result<Arc<VolumeData>, String> {
+    let cache = get_volume_cache();
+
+    // Check cache first
+    {
+        let read_guard = cache.read().map_err(|e| format!("Lock poisoned: {}", e))?;
+        if let Some(vol) = read_guard.get(series_uid) {
+            return Ok(vol.clone());
+        }
+    }
+
+    // Build the volume
+    let mut sorted_instances = instances.to_vec();
+    mpr::sort_instances_by_position(&mut sorted_instances);
+
+    let pixel_cache = &state.pixel_cache;
+    let volume = VolumeData::from_instances(&sorted_instances, pixel_cache)?;
+    let arc = Arc::new(volume);
+
+    // Cache it
+    {
+        let mut write_guard = cache.write().map_err(|e| format!("Lock poisoned: {}", e))?;
+        write_guard.insert(series_uid.to_string(), arc.clone());
+    }
+
+    Ok(arc)
+}
+
+/// Render MPR slice data (i16 values) to PNG
+fn render_mpr_slice_to_png(
+    slice_data: &[i16],
+    width: usize,
+    height: usize,
+    slope: f64,
+    intercept: f64,
+    window_center: f64,
+    window_width: f64,
+) -> Result<Vec<u8>, String> {
+    let min_val = window_center - window_width / 2.0;
+    let max_val = window_center + window_width / 2.0;
+
+    let pixel_count = width * height;
+    let gray_pixels: Vec<u8> = slice_data
+        .iter()
+        .take(pixel_count)
+        .map(|&raw| {
+            let hu = raw as f64 * slope + intercept;
+            let normalized = ((hu - min_val) / (max_val - min_val)).clamp(0.0, 1.0);
+            (normalized * 255.0) as u8
+        })
+        .collect();
+
+    encode_grayscale_png(&gray_pixels, width, height)
 }

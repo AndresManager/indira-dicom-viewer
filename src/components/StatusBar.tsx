@@ -1,5 +1,6 @@
 import type { Study } from '../types';
 import { formatFileSize } from '../types';
+import { useI18n } from '../i18n';
 
 interface StatusBarProps {
   loading: boolean;
@@ -36,6 +37,7 @@ export default function StatusBar({
   navigableTotal,
   targetFps,
 }: StatusBarProps) {
+  const { t } = useI18n();
   return (
     <div className="h-8 bg-matte-charcoal/80 border-t border-white/5 flex items-center justify-between px-4 text-[10px] font-mono shrink-0">
       {/* Left section - System status */}
@@ -43,7 +45,7 @@ export default function StatusBar({
         <div className="flex items-center gap-2">
           <div className={`w-1.5 h-1.5 rounded-full ${loading ? 'bg-amber-500' : 'bg-emerald-500'} animate-pulse`}></div>
           <span className="text-white/50 uppercase tracking-wider">
-            {loading ? 'Loading' : 'Ready'}
+            {loading ? t.loading.replace('...', '') : t.ready}
           </span>
         </div>
         <div className="h-3 w-px bg-white/10"></div>
@@ -52,7 +54,7 @@ export default function StatusBar({
           <>
             <div className="h-3 w-px bg-white/10"></div>
             <span className="text-white/40 truncate max-w-[200px]">
-              {selectedStudy.patientName || 'Unknown'}
+              {selectedStudy.patientName || t.unknown}
             </span>
             <span className="text-white/20">
               {formatFileSize(selectedStudy.totalSizeBytes)}
@@ -66,7 +68,7 @@ export default function StatusBar({
         {currentImageUrl && (
           <>
             <div className="flex items-center gap-2">
-              <span className="text-white/30">LAT</span>
+              <span className="text-white/30">{t.latency}</span>
               <span className={`${imageLoading ? 'text-white/40' : 'text-accent-cyan'}`}>
                 {imageLoading ? '...' : `${lastLoadTimeMs}ms`}
               </span>
@@ -99,13 +101,13 @@ export default function StatusBar({
                 {navigableIndex + 1}/{navigableTotal}
               </span>
               <span className="text-white/40">
-                {targetFps > 0 ? `@${targetFps}` : '@Max'}
+                {targetFps > 0 ? `@${targetFps}` : `@${t.max}`}
               </span>
             </div>
           </>
         )}
         {!currentImageUrl && (
-          <span className="text-white/30 uppercase tracking-wider">Standby</span>
+          <span className="text-white/30 uppercase tracking-wider">{t.standby}</span>
         )}
       </div>
     </div>

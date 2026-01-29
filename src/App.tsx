@@ -7,11 +7,16 @@ import Toolbar from './components/Toolbar';
 import StatusBar from './components/StatusBar';
 import ViewportGrid from './components/ViewportGrid';
 import WorklistPanel from './components/WorklistPanel';
+import MprLayout from './components/MprLayout';
+import SettingsPanel from './components/SettingsPanel';
 import type {
   Study, Series, Instance, DragState, Tool, ViewportLayout,
   CompanionViewportState, WindowLevelPreset, OpenMode,
+  Annotation, AnnotationTool, Point,
 } from './types';
-import { EMPTY_COMPANION, getPresetsForModalities } from './types';
+import { EMPTY_COMPANION, getPresetsForModalities, isAnnotationTool } from './types';
+import { getMeasurementForAnnotation } from './utils/measurements';
+import { hitTestAnnotations, getEraserThreshold } from './utils/hitTest';
 
 function App() {
   // ===================== State =====================
@@ -62,6 +67,8 @@ function App() {
   const [showWlPresets, setShowWlPresets] = useState(false);
   const [activePreset, setActivePreset] = useState<string | null>(null);
   const [showWorklist, setShowWorklist] = useState(false);
+  const [showMpr, setShowMpr] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
 
   // Internal drag & drop
   const [viewportDragOver, setViewportDragOver] = useState(false);
@@ -70,12 +77,39 @@ function App() {
     [EMPTY_COMPANION, EMPTY_COMPANION, EMPTY_COMPANION]
   );
 
+  // Annotations - load from localStorage on init
+  const [annotations, setAnnotations] = useState<Annotation[]>(() => {
+    try {
+      const saved = localStorage.getItem('indira_annotations');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [activeAnnotationId, setActiveAnnotationId] = useState<string | null>(null);
+  const [isDrawing, setIsDrawing] = useState(false);
+  const [currentPoints, setCurrentPoints] = useState<Point[]>([]);
+  const [eraserTrail, setEraserTrail] = useState<Point[]>([]);
+  const drawingStartRef = useRef<Point | null>(null);
+  const isErasingRef = useRef(false);
+  const eraserTrailTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Persist annotations to localStorage when they change
+  useEffect(() => {
+    try {
+      localStorage.setItem('indira_annotations', JSON.stringify(annotations));
+    } catch (err) {
+      console.warn('Failed to save annotations to localStorage:', err);
+    }
+  }, [annotations]);
+
   // Refs
   const dragPayloadRef = useRef<{ type: 'study' | 'series'; uid: string } | null>(null);
   const dragRef = useRef<DragState | null>(null);
   const wlThrottleRef = useRef(0);
   const pendingWlRef = useRef<{ center: number; width: number } | null>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
+  const imageContainerRef = useRef<HTMLDivElement>(null);
   const scrollHandlerRef = useRef<(delta: number) => void>(() => {});
   const scrollAccumRef = useRef(0);
 
@@ -102,16 +136,34 @@ function App() {
   const displayWlWidth = wlWidth ?? currentInstanceData?.windowWidth ?? defaultWL.width;
   const availablePresets = selectedStudy ? getPresetsForModalities(selectedStudy.modalities) : [];
 
+  // Check if current series is MPR-capable (>=3 slices with position data)
+  const isMprCapable = instances.length >= 3 &&
+    instances.filter(inst => inst.imagePosition !== undefined).length >= 3;
+
   // Always send W/L parameters to backend - use display values which include smart defaults
   const currentImageUrl = currentInstanceData
     ? `http://localhost:${httpPort}/image/${currentInstanceData.sopInstanceUid}/png?frame=${currentFrame}&window_center=${displayWlCenter.toFixed(1)}&window_width=${displayWlWidth.toFixed(1)}`
     : null;
 
+  // Custom eraser cursor SVG (red eraser icon)
+  const eraserCursor = `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Cpath fill='%23f87171' d='M16.24 3.56l4.95 4.94c.78.79.78 2.05 0 2.84L12 20.53a4.008 4.008 0 0 1-5.66 0L2.81 17c-.78-.79-.78-2.05 0-2.84l10.6-10.6c.79-.78 2.05-.78 2.83 0M4.22 15.58l3.54 3.53c.78.79 2.04.79 2.83 0l3.53-3.53l-4.95-4.95l-4.95 4.95Z'/%3E%3C/svg%3E") 12 12, crosshair`;
+
   const viewportCursor =
     activeTool === 'wl' ? 'crosshair'
     : activeTool === 'zoom' ? 'zoom-in'
     : activeTool === 'pan' ? 'grab'
+    : activeTool === 'eraser' ? eraserCursor
+    : isAnnotationTool(activeTool) ? 'crosshair'
     : 'default';
+
+  // Get annotations for current image/frame
+  const currentAnnotations = annotations.filter(
+    a => a.sopInstanceUid === currentInstanceData?.sopInstanceUid && a.frame === currentFrame
+  );
+
+  // Get active annotation tool if one is selected (excluding eraser which doesn't draw)
+  const activeAnnotationTool: AnnotationTool | null =
+    isAnnotationTool(activeTool) && activeTool !== 'eraser' ? activeTool : null;
 
   // ===================== Data loading =====================
 
@@ -449,51 +501,365 @@ function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentInstance, selectedSeries, instances, isMultiFrame]);
 
+  // ===================== Annotations =====================
+
+  // Convert client coordinates to normalized image coordinates [0,1]
+  const clientToNormalized = useCallback((clientX: number, clientY: number): Point | null => {
+    const imageContainer = imageContainerRef.current;
+    if (!imageContainer || !currentInstanceData) return null;
+
+    // Get the actual bounding rect of the image container (includes all transforms)
+    const imgRect = imageContainer.getBoundingClientRect();
+
+    // Convert client coordinates to normalized [0,1] relative to image
+    const relX = clientX - imgRect.left;
+    const relY = clientY - imgRect.top;
+    const normX = relX / imgRect.width;
+    const normY = relY / imgRect.height;
+
+    // Clamp to image bounds
+    return {
+      x: Math.max(0, Math.min(1, normX)),
+      y: Math.max(0, Math.min(1, normY)),
+    };
+  }, [currentInstanceData]);
+
+  // Generate unique annotation ID
+  const generateAnnotationId = () => `ann_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+
+  // Finalize current drawing and create annotation
+  const finalizeAnnotation = useCallback(() => {
+    if (!currentInstanceData || currentPoints.length === 0 || !activeAnnotationTool) return;
+
+    // Check minimum points for each tool (eraser doesn't create annotations)
+    const minPoints: Record<AnnotationTool, number> = {
+      ruler: 2, arrow: 2, angle: 3, rect: 2, ellipse: 2, freehand: 3, eraser: 0,
+    };
+    if (currentPoints.length < minPoints[activeAnnotationTool]) {
+      setCurrentPoints([]);
+      setIsDrawing(false);
+      return;
+    }
+
+    const measurement = getMeasurementForAnnotation(
+      activeAnnotationTool,
+      currentPoints,
+      currentInstanceData.columns,
+      currentInstanceData.rows,
+      currentInstanceData.pixelSpacing ?? null
+    );
+
+    const newAnnotation: Annotation = {
+      id: generateAnnotationId(),
+      type: activeAnnotationTool,
+      sopInstanceUid: currentInstanceData.sopInstanceUid,
+      frame: currentFrame,
+      points: [...currentPoints],
+      color: '#00FFFF',
+      measurement: measurement ?? undefined,
+    };
+
+    setAnnotations(prev => [...prev, newAnnotation]);
+    setCurrentPoints([]);
+    setIsDrawing(false);
+    setActiveAnnotationId(newAnnotation.id);
+  }, [currentInstanceData, currentPoints, activeAnnotationTool, currentFrame]);
+
+  // Handle annotation click for selection or deletion (eraser)
+  const handleAnnotationClick = useCallback((id: string) => {
+    if (activeTool === 'eraser') {
+      // Eraser tool: delete the clicked annotation
+      setAnnotations(prev => prev.filter(a => a.id !== id));
+      setActiveAnnotationId(null);
+    } else {
+      // Other tools: toggle selection
+      setActiveAnnotationId(prev => prev === id ? null : id);
+    }
+  }, [activeTool]);
+
+  // Delete selected annotation
+  const deleteSelectedAnnotation = useCallback(() => {
+    if (!activeAnnotationId) return;
+    setAnnotations(prev => prev.filter(a => a.id !== activeAnnotationId));
+    setActiveAnnotationId(null);
+  }, [activeAnnotationId]);
+
+  // Keyboard shortcuts for annotations and tools
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+
+      // Don't change tools while drawing
+      if (isDrawing && e.key !== 'Escape') return;
+
+      switch (e.key) {
+        // Annotation deletion
+        case 'Delete':
+        case 'Backspace':
+          if (activeAnnotationId) {
+            e.preventDefault();
+            deleteSelectedAnnotation();
+          }
+          break;
+
+        // Cancel drawing / deselect
+        case 'Escape':
+          if (isDrawing) {
+            setCurrentPoints([]);
+            setIsDrawing(false);
+          } else {
+            setActiveAnnotationId(null);
+          }
+          break;
+
+        // Viewport tools (numbers 1-4)
+        case '1':
+          e.preventDefault();
+          setActiveTool('scroll');
+          break;
+        case '2':
+          e.preventDefault();
+          setActiveTool('zoom');
+          break;
+        case '3':
+          e.preventDefault();
+          setActiveTool('pan');
+          break;
+        case '4':
+          e.preventDefault();
+          setActiveTool('wl');
+          break;
+
+        // Annotation tools (letters)
+        case 'r':
+        case 'R':
+          e.preventDefault();
+          setActiveTool('ruler');
+          break;
+        case 'a':
+        case 'A':
+          e.preventDefault();
+          setActiveTool('arrow');
+          break;
+        case 'g':
+        case 'G':
+          e.preventDefault();
+          setActiveTool('angle');
+          break;
+        case 'b':
+        case 'B':
+          e.preventDefault();
+          setActiveTool('rect'); // Box/Rectangle
+          break;
+        case 'e':
+        case 'E':
+          e.preventDefault();
+          setActiveTool('ellipse');
+          break;
+        case 'f':
+        case 'F':
+          e.preventDefault();
+          setActiveTool('freehand');
+          break;
+        case 'x':
+        case 'X':
+          e.preventDefault();
+          setActiveTool('eraser');
+          break;
+
+        // Quick actions
+        case ' ':
+          // Spacebar toggles play/pause
+          if (navigableTotal > 1) {
+            e.preventDefault();
+            togglePlay();
+          }
+          break;
+        case 'm':
+        case 'M':
+          // Toggle MPR view
+          if (isMprCapable) {
+            e.preventDefault();
+            setShowMpr(prev => !prev);
+          }
+          break;
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [activeAnnotationId, isDrawing, deleteSelectedAnnotation, navigableTotal, togglePlay, isMprCapable]);
+
+  // Finalize angle annotation when third point is added
+  useEffect(() => {
+    if (activeTool === 'angle' && currentPoints.length === 3) {
+      finalizeAnnotation();
+    }
+  }, [activeTool, currentPoints.length, finalizeAnnotation]);
+
   // ===================== Mouse / Wheel =====================
 
   const handleViewportMouseDown = useCallback((e: React.MouseEvent) => {
     e.preventDefault();
+
+    // Handle eraser tool - drag to erase
+    if (activeTool === 'eraser' && e.button === 0) {
+      isErasingRef.current = true;
+      // Clear any existing trail timeout
+      if (eraserTrailTimeoutRef.current) {
+        clearTimeout(eraserTrailTimeoutRef.current);
+        eraserTrailTimeoutRef.current = null;
+      }
+      // Check for immediate hit on mousedown
+      const point = clientToNormalized(e.clientX, e.clientY);
+      if (point && currentInstanceData) {
+        // Start eraser trail
+        setEraserTrail([point]);
+        const threshold = getEraserThreshold(zoomLevel, currentInstanceData.columns, currentInstanceData.rows);
+        const hit = hitTestAnnotations(point, currentAnnotations, threshold);
+        if (hit) {
+          setAnnotations(prev => prev.filter(a => a.id !== hit.id));
+        }
+      }
+      return;
+    }
+
+    // Handle annotation tools (but not eraser)
+    if (isAnnotationTool(activeTool) && activeTool !== 'eraser' && e.button === 0) {
+      const point = clientToNormalized(e.clientX, e.clientY);
+      if (!point) return;
+
+      if (activeTool === 'angle') {
+        // Angle needs 3 clicks
+        if (!isDrawing) {
+          setCurrentPoints([point]);
+          setIsDrawing(true);
+        } else if (currentPoints.length === 1) {
+          setCurrentPoints(prev => [...prev, point]);
+        } else if (currentPoints.length === 2) {
+          setCurrentPoints(prev => [...prev, point]);
+          // Will finalize on next render
+        }
+      } else if (activeTool === 'freehand') {
+        // Freehand: start drawing
+        setCurrentPoints([point]);
+        setIsDrawing(true);
+        drawingStartRef.current = point;
+      } else {
+        // Ruler, arrow, rect, ellipse: click-drag-release
+        setCurrentPoints([point]);
+        setIsDrawing(true);
+        drawingStartRef.current = point;
+      }
+      return;
+    }
+
+    // Handle viewport tools
     let dragTool = activeTool;
     if (e.button === 1) dragTool = 'pan';
-    if (dragTool === 'scroll') return;
+    if (dragTool === 'scroll' || isAnnotationTool(dragTool)) return;
     dragRef.current = {
       tool: dragTool, startX: e.clientX, startY: e.clientY,
       startWlCenter: displayWlCenter, startWlWidth: displayWlWidth,
       startZoom: zoomLevel, startPanX: panX, startPanY: panY,
     };
-  }, [activeTool, displayWlCenter, displayWlWidth, zoomLevel, panX, panY]);
+  }, [activeTool, displayWlCenter, displayWlWidth, zoomLevel, panX, panY, clientToNormalized, isDrawing, currentPoints, currentInstanceData, currentAnnotations]);
 
   useEffect(() => {
     const onMove = (e: MouseEvent) => {
-      const d = dragRef.current;
-      if (!d) return;
-      const dx = e.clientX - d.startX;
-      const dy = e.clientY - d.startY;
-      switch (d.tool) {
-        case 'wl': {
-          const newW = Math.max(1, d.startWlWidth + dx * 2);
-          const newC = d.startWlCenter - dy * 2;
-          pendingWlRef.current = { center: newC, width: newW };
-          const now = Date.now();
-          if (now - wlThrottleRef.current > 80) { wlThrottleRef.current = now; setWlCenter(newC); setWlWidth(newW); }
-          break;
+      // Handle eraser drag
+      if (isErasingRef.current && activeTool === 'eraser') {
+        const point = clientToNormalized(e.clientX, e.clientY);
+        if (point && currentInstanceData) {
+          // Add to eraser trail (limit to 30 points for performance)
+          setEraserTrail(prev => {
+            const newTrail = [...prev, point];
+            return newTrail.length > 30 ? newTrail.slice(-30) : newTrail;
+          });
+          // Use larger threshold for eraser
+          const threshold = getEraserThreshold(zoomLevel, currentInstanceData.columns, currentInstanceData.rows);
+          setAnnotations(prev => {
+            const currentAnns = prev.filter(
+              a => a.sopInstanceUid === currentInstanceData.sopInstanceUid && a.frame === currentFrame
+            );
+            const hit = hitTestAnnotations(point, currentAnns, threshold);
+            if (hit) {
+              return prev.filter(a => a.id !== hit.id);
+            }
+            return prev;
+          });
         }
-        case 'zoom': setZoomLevel(Math.max(0.1, Math.min(10, d.startZoom * (1 + -dy * 0.005)))); break;
-        case 'pan': setPanX(d.startPanX + dx); setPanY(d.startPanY + dy); break;
+        return;
+      }
+
+      // Handle viewport tool drag
+      const d = dragRef.current;
+      if (d) {
+        const dx = e.clientX - d.startX;
+        const dy = e.clientY - d.startY;
+        switch (d.tool) {
+          case 'wl': {
+            const newW = Math.max(1, d.startWlWidth + dx * 2);
+            const newC = d.startWlCenter - dy * 2;
+            pendingWlRef.current = { center: newC, width: newW };
+            const now = Date.now();
+            if (now - wlThrottleRef.current > 80) { wlThrottleRef.current = now; setWlCenter(newC); setWlWidth(newW); }
+            break;
+          }
+          case 'zoom': setZoomLevel(Math.max(0.1, Math.min(10, d.startZoom * (1 + -dy * 0.005)))); break;
+          case 'pan': setPanX(d.startPanX + dx); setPanY(d.startPanY + dy); break;
+        }
+        return;
+      }
+
+      // Handle annotation drawing
+      if (isDrawing && isAnnotationTool(activeTool) && activeTool !== 'angle') {
+        const point = clientToNormalized(e.clientX, e.clientY);
+        if (!point) return;
+
+        if (activeTool === 'freehand') {
+          // Add points while dragging
+          setCurrentPoints(prev => [...prev, point]);
+        } else {
+          // Ruler, arrow, rect, ellipse: update second point
+          setCurrentPoints(prev => {
+            const first = prev[0];
+            return first ? [first, point] : [point];
+          });
+        }
       }
     };
+
     const onUp = () => {
+      // Handle eraser drag end
+      isErasingRef.current = false;
+      // Fade out eraser trail after 300ms
+      if (eraserTrailTimeoutRef.current) {
+        clearTimeout(eraserTrailTimeoutRef.current);
+      }
+      eraserTrailTimeoutRef.current = setTimeout(() => {
+        setEraserTrail([]);
+        eraserTrailTimeoutRef.current = null;
+      }, 300);
+
+      // Handle viewport tool drag end
       if (dragRef.current?.tool === 'wl' && pendingWlRef.current) {
         setWlCenter(pendingWlRef.current.center);
         setWlWidth(pendingWlRef.current.width);
         pendingWlRef.current = null;
       }
       dragRef.current = null;
+
+      // Handle annotation drawing end
+      if (isDrawing && isAnnotationTool(activeTool) && activeTool !== 'angle') {
+        finalizeAnnotation();
+      }
     };
+
     document.addEventListener('mousemove', onMove);
     document.addEventListener('mouseup', onUp);
     return () => { document.removeEventListener('mousemove', onMove); document.removeEventListener('mouseup', onUp); };
-  }, []);
+  }, [isDrawing, activeTool, clientToNormalized, finalizeAnnotation, currentInstanceData, zoomLevel, currentFrame]);
 
   useEffect(() => {
     const el = viewportRef.current;
@@ -632,18 +998,22 @@ function App() {
         </div>
       )}
 
-      <Sidebar
-        studies={studies}
-        selectedStudy={selectedStudy}
-        loading={loading}
-        showWorklist={showWorklist}
-        onOpen={handleOpen}
-        onSelectStudy={handleSelectStudy}
-        onClear={handleClear}
-        onToggleWorklist={() => setShowWorklist(prev => !prev)}
-        onStartDrag={startDrag}
-        onEndDrag={endDrag}
-      />
+      {/* Sidebar - hidden when worklist is open */}
+      {!showWorklist && (
+        <Sidebar
+          studies={studies}
+          selectedStudy={selectedStudy}
+          loading={loading}
+          showWorklist={showWorklist}
+          onOpen={handleOpen}
+          onSelectStudy={handleSelectStudy}
+          onClear={handleClear}
+          onToggleWorklist={() => setShowWorklist(prev => !prev)}
+          onToggleSettings={() => setShowSettings(prev => !prev)}
+          onStartDrag={startDrag}
+          onEndDrag={endDrag}
+        />
+      )}
 
       <main className="flex-1 relative bg-black flex flex-col overflow-hidden">
         {/* Dot grid background */}
@@ -659,28 +1029,43 @@ function App() {
           </div>
         )}
 
-        <Toolbar
-          activeTool={activeTool}
-          viewportLayout={viewportLayout}
-          showWlPresets={showWlPresets}
-          showTags={showTags}
-          activePreset={activePreset}
-          availablePresets={availablePresets}
-          currentInstanceData={currentInstanceData}
-          instances={instances}
-          currentInstance={currentInstance}
-          currentFrame={currentFrame}
-          isMultiFrame={isMultiFrame}
-          totalFrames={totalFrames}
-          onSetActiveTool={setActiveTool}
-          onSetViewportLayout={setViewportLayout}
-          onToggleWlPresets={() => setShowWlPresets(prev => !prev)}
-          onToggleTags={() => setShowTags(prev => !prev)}
-          onResetToolState={resetToolState}
-          onExport={handleExport}
-          onApplyPreset={applyPreset}
-          onResetWl={() => { setWlCenter(null); setWlWidth(null); setActivePreset(null); }}
-        />
+        {/* MPR View */}
+        {showMpr && selectedSeries && (
+          <MprLayout
+            seriesUid={selectedSeries.seriesInstanceUid}
+            httpPort={httpPort}
+            onClose={() => setShowMpr(false)}
+          />
+        )}
+
+        {/* Toolbar - hidden when worklist is open */}
+        {!showWorklist && (
+          <Toolbar
+            activeTool={activeTool}
+            viewportLayout={viewportLayout}
+            showWlPresets={showWlPresets}
+            showTags={showTags}
+            showMpr={showMpr}
+            isMprCapable={isMprCapable}
+            activePreset={activePreset}
+            availablePresets={availablePresets}
+            currentInstanceData={currentInstanceData}
+            instances={instances}
+            currentInstance={currentInstance}
+            currentFrame={currentFrame}
+            isMultiFrame={isMultiFrame}
+            totalFrames={totalFrames}
+            onSetActiveTool={setActiveTool}
+            onSetViewportLayout={setViewportLayout}
+            onToggleWlPresets={() => setShowWlPresets(prev => !prev)}
+            onToggleTags={() => setShowTags(prev => !prev)}
+            onToggleMpr={() => isMprCapable && setShowMpr(prev => !prev)}
+            onResetToolState={resetToolState}
+            onExport={handleExport}
+            onApplyPreset={applyPreset}
+            onResetWl={() => { setWlCenter(null); setWlWidth(null); setActivePreset(null); }}
+          />
+        )}
 
         <ViewportGrid
           viewportLayout={viewportLayout}
@@ -713,6 +1098,15 @@ function App() {
           companionDragOver={companionDragOver}
           viewportDragOver={viewportDragOver}
           viewportRef={viewportRef}
+          imageContainerRef={imageContainerRef}
+          annotations={currentAnnotations}
+          activeAnnotationId={activeAnnotationId}
+          currentPoints={currentPoints}
+          isDrawing={isDrawing}
+          activeAnnotationTool={activeAnnotationTool}
+          eraserTrail={eraserTrail}
+          isErasing={isErasingRef.current || eraserTrail.length > 0}
+          onAnnotationClick={handleAnnotationClick}
           onOpen={handleOpen}
           onMouseDown={handleViewportMouseDown}
           onViewportDragOver={handleViewportDragOver}
@@ -753,6 +1147,11 @@ function App() {
           targetFps={targetFps}
         />
       </main>
+
+      {/* Settings Panel */}
+      {showSettings && (
+        <SettingsPanel onClose={() => setShowSettings(false)} />
+      )}
 
       {/* Ambient glow effects */}
       <div className="fixed inset-0 pointer-events-none z-0">

@@ -1,6 +1,37 @@
 export type OpenMode = 'folder' | 'files';
-export type Tool = 'scroll' | 'wl' | 'zoom' | 'pan';
+export type ViewportTool = 'scroll' | 'wl' | 'zoom' | 'pan';
+export type AnnotationTool = 'ruler' | 'arrow' | 'angle' | 'rect' | 'ellipse' | 'freehand' | 'eraser';
+export type Tool = ViewportTool | AnnotationTool;
 export type ViewportLayout = '1x1' | '1x2' | '2x2';
+
+// ===================== Annotations =====================
+
+export interface Point {
+  x: number; // Normalized [0, 1] relative to image width
+  y: number; // Normalized [0, 1] relative to image height
+}
+
+export interface Annotation {
+  id: string;
+  type: AnnotationTool;
+  sopInstanceUid: string;
+  frame: number;
+  points: Point[];
+  color: string;
+  label?: string;
+  measurement?: {
+    value: number;
+    unit: string; // 'mm', 'mm²', 'degrees'
+  };
+}
+
+export function isAnnotationTool(tool: Tool): tool is AnnotationTool {
+  return ['ruler', 'arrow', 'angle', 'rect', 'ellipse', 'freehand', 'eraser'].includes(tool);
+}
+
+export function isViewportTool(tool: Tool): tool is ViewportTool {
+  return ['scroll', 'wl', 'zoom', 'pan'].includes(tool);
+}
 
 export interface Study {
   studyInstanceUid: string;
@@ -32,6 +63,12 @@ export interface Instance {
   windowCenter?: number;
   windowWidth?: number;
   bitsStored: number;
+  pixelSpacing?: [number, number]; // [row, column] in mm
+  // MPR-related fields
+  sliceLocation?: number;
+  sliceThickness?: number;
+  imagePosition?: [number, number, number]; // [x, y, z] in mm
+  imageOrientation?: [number, number, number, number, number, number]; // [row_x, row_y, row_z, col_x, col_y, col_z]
 }
 
 export interface DragState {
@@ -90,10 +127,19 @@ export const WL_PRESETS: WindowLevelPreset[] = [
 ];
 
 export const toolIcons: Record<Tool, string> = {
+  // Viewport tools
   scroll: 'mouse',
   zoom: 'zoom_in',
   pan: 'pan_tool',
   wl: 'brightness_6',
+  // Annotation tools
+  ruler: 'straighten',
+  arrow: 'arrow_forward',
+  angle: 'architecture',
+  rect: 'crop_square',
+  ellipse: 'radio_button_unchecked',
+  freehand: 'gesture',
+  eraser: 'ink_eraser',
 };
 
 export function getPresetsForModalities(modalities: string[]): WindowLevelPreset[] {

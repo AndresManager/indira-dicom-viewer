@@ -48,9 +48,10 @@ pub struct PrefetchConfig {
 impl Default for PrefetchConfig {
     fn default() -> Self {
         Self {
-            max_concurrent: 4,
-            window_size: 10,
-            queue_capacity: 100,
+            // Increased for better performance with large studies
+            max_concurrent: 8,   // Previously 4 - allows more parallel decoding
+            window_size: 15,     // Previously 10 - larger prefetch window
+            queue_capacity: 200, // Previously 100 - larger queue for big series
         }
     }
 }
